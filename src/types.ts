@@ -1,0 +1,222 @@
+export type UserRole = 'user' | 'admin';
+
+export type WhatsappRewardStatus = 'none' | 'pending' | 'approved' | 'rejected';
+
+export interface User {
+  id: string;
+  name: string;
+  phone: string;
+  passwordHash: string;
+  role: UserRole;
+  isTeamLeader: boolean;
+  referralCode: string;
+  referredByCode: string | null;
+  joinedViaLink: boolean;
+  balance: number;
+  totalInvested: number;
+  totalEarned: number;
+  totalWithdrawn: number;
+  referralCommissionEarned: number;
+  taskRewardEarned: number;
+  whatsappRewardStatus: WhatsappRewardStatus;
+  whatsappScreenshotUrl?: string;
+  boundMethodName?: string;
+  boundAccountNumber?: string;
+  boundHolderName?: string;
+  createdAt: string;
+}
+
+export type FirstIncomeMode = 'instant' | 'after_24h';
+
+export interface InvestmentPlan {
+  id: string;
+  name: string;
+  price: number;
+  dailyProfit: number;
+  durationDays: number;
+  neverExpire: boolean;
+  firstIncomeMode: FirstIncomeMode;
+  description: string;
+  isActive: boolean;
+  createdAt: string;
+}
+
+export interface UserPlan {
+  id: string;
+  userId: string;
+  planId: string;
+  planName: string;
+  investedAmount: number;
+  dailyProfit: number;
+  neverExpire: boolean;
+  firstIncomeMode: FirstIncomeMode;
+  activatedAt: string;
+  nextPayoutAt: string;
+  lastPayoutAt?: string;
+  expiresAt: string | null;
+  totalCyclesPaid: number;
+  status: 'active' | 'completed';
+  activatedByAdmin: boolean;
+}
+
+export interface PaymentMethod {
+  id: string;
+  name: string;
+  logoUrl: string;
+  accountNumber: string;
+  holderName: string;
+  isAvailable: boolean;
+  createdAt: string;
+}
+
+export type RequestStatus = 'pending' | 'approved' | 'rejected';
+
+export interface DepositRequest {
+  id: string;
+  userId: string;
+  userName: string;
+  userPhone: string;
+  planId: string;
+  planName: string;
+  amount: number;
+  methodId: string;
+  methodName: string;
+  screenshotUrl: string;
+  transactionNote: string;
+  status: RequestStatus;
+  createdAt: string;
+  reviewedAt?: string;
+}
+
+export interface WithdrawalRequest {
+  id: string;
+  userId: string;
+  userName: string;
+  userPhone: string;
+  methodName: string;
+  accountNumber: string;
+  holderName: string;
+  grossAmount: number;
+  taxPercent: number;
+  taxAmount: number;
+  netAmount: number;
+  status: RequestStatus;
+  createdAt: string;
+  reviewedAt?: string;
+}
+
+export interface WithdrawalProof {
+  id: string;
+  userId: string;
+  userName: string;
+  screenshotUrl: string;
+  comment: string;
+  rewardAmount: number;
+  status: RequestStatus;
+  createdAt: string;
+  reviewedAt?: string;
+}
+
+export interface WhatsappTaskSubmission {
+  id: string;
+  userId: string;
+  userName: string;
+  userPhone: string;
+  screenshotUrl: string;
+  rewardAmount: number;
+  status: RequestStatus;
+  createdAt: string;
+  reviewedAt?: string;
+}
+
+export type TransactionType =
+  | 'signup_bonus'
+  | 'deposit'
+  | 'plan_income'
+  | 'referral_commission'
+  | 'whatsapp_reward'
+  | 'proof_reward'
+  | 'promo_reward'
+  | 'withdrawal'
+  | 'admin_adjustment';
+
+export interface Transaction {
+  id: string;
+  userId: string;
+  type: TransactionType;
+  title: string;
+  amount: number;
+  taxAmount?: number;
+  netAmount?: number;
+  meta?: string;
+  createdAt: string;
+}
+
+export interface PromoCode {
+  id: string;
+  code: string;
+  rewardAmount: number;
+  maxUses: number;
+  usedByUserIds: string[];
+  isActive: boolean;
+  createdAt: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  threadUserId: string;
+  threadUserName: string;
+  senderRole: 'user' | 'admin';
+  senderName: string;
+  text: string;
+  imageUrl?: string;
+  createdAt: string;
+}
+
+export interface PlatformSettings {
+  platformName: string;
+  imgbbApiKey: string;
+  whatsappChannelUrl: string;
+  whatsappRewardAmount: number;
+  registrationBonus: number;
+  minDeposit: number;
+  minWithdrawal: number;
+  withdrawalTaxPercent: number;
+  level1Percent: number;
+  level2Percent: number;
+  level3Percent: number;
+  teamLeader24hTarget: number;
+  withdrawalRules: string[];
+}
+
+export interface ScreenPreferences {
+  neonBorders: boolean;
+  highMotion: boolean;
+  glowIntensity: 'standard' | 'ultra';
+}
+
+export interface AppDatabase {
+  users: User[];
+  plans: InvestmentPlan[];
+  userPlans: UserPlan[];
+  paymentMethods: PaymentMethod[];
+  deposits: DepositRequest[];
+  withdrawals: WithdrawalRequest[];
+  proofs: WithdrawalProof[];
+  whatsappTasks: WhatsappTaskSubmission[];
+  transactions: Transaction[];
+  promoCodes: PromoCode[];
+  chatRelayQueue: ChatMessage[];
+  settings: PlatformSettings;
+}
+
+export type AppTab =
+  | 'home'
+  | 'proofs'
+  | 'plans'
+  | 'team'
+  | 'more'
+  | 'withdraw'
+  | 'support'
+  | 'live_chat'
+  | 'admin';

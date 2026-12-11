@@ -1,0 +1,190 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Outfit", system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --font-urdu: "Noto Nastaliq Urdu", "Plus Jakarta Sans", serif;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+    background-color: #1c0738;
+    color: #f8f5ff;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.font-urdu {
+  font-family: var(--font-urdu);
+  line-height: 2.25;
+}
+
+/* Gaming-Royal Gradients (Deep Amethyst + Antique Neon Gold — Never Heavy Pure Black) */
+.royal-gold-gradient {
+  background: linear-gradient(135deg, #b47b0c 0%, #f5c94c 48%, #d49412 100%);
+}
+
+.royal-purple-gradient {
+  background: linear-gradient(135deg, rgba(67, 16, 122, 0.92) 0%, rgba(107, 33, 168, 0.9) 50%, rgba(126, 34, 206, 0.88) 100%);
+}
+
+.royal-glass-card {
+  background: linear-gradient(155deg, rgba(48, 16, 92, 0.72) 0%, rgba(30, 9, 61, 0.76) 100%);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(245, 201, 76, 0.34);
+  box-shadow:
+    0 16px 38px -14px rgba(18, 4, 38, 0.65),
+    inset 0 1px 0 rgba(253, 230, 138, 0.22);
+  color: #f8f5ff;
+}
+
+.royal-velvet-card {
+  background:
+    radial-gradient(circle at top right, rgba(253, 230, 138, 0.2), transparent 45%),
+    linear-gradient(135deg, rgba(61, 12, 112, 0.85) 0%, rgba(92, 24, 154, 0.8) 52%, rgba(118, 34, 184, 0.78) 100%);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(253, 230, 138, 0.5);
+  box-shadow:
+    0 20px 44px -14px rgba(24, 5, 52, 0.7),
+    0 0 28px -8px rgba(212, 175, 55, 0.3);
+  color: #ffffff;
+}
+
+.royal-gaming-input {
+  background: rgba(24, 7, 51, 0.68);
+  border: 1px solid rgba(212, 175, 55, 0.42);
+  color: #ffffff;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease, background-color 0.18s ease;
+}
+
+.royal-gaming-input::placeholder {
+  color: rgba(221, 214, 254, 0.52);
+}
+
+.royal-gaming-input:focus {
+  outline: none;
+  background: rgba(34, 10, 72, 0.84);
+  border-color: #fde68a;
+  box-shadow: 0 0 0 3px rgba(212, 175, 55, 0.22), 0 0 18px -4px rgba(168, 85, 247, 0.55);
+}
+
+.royal-btn-glow {
+  background: linear-gradient(135deg, rgba(91, 33, 182, 0.82) 0%, rgba(126, 34, 206, 0.78) 55%, rgba(147, 51, 234, 0.78) 100%);
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(253, 230, 138, 0.48);
+  box-shadow: 0 10px 26px -10px rgba(168, 85, 247, 0.6), 0 0 14px -4px rgba(253, 230, 138, 0.35);
+  color: #ffffff;
+  transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.18s ease, filter 0.18s ease;
+}
+
+.royal-btn-glow:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 14px 30px -8px rgba(168, 85, 247, 0.75), 0 0 22px -4px rgba(253, 230, 138, 0.55);
+  filter: brightness(1.06);
+}
+
+.royal-btn-glow:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.royal-btn-gold {
+  background: linear-gradient(135deg, rgba(180, 123, 12, 0.92) 0%, rgba(245, 201, 76, 0.95) 50%, rgba(212, 148, 18, 0.92) 100%);
+  border: 1px solid rgba(254, 243, 199, 0.75);
+  box-shadow: 0 10px 26px -10px rgba(245, 158, 11, 0.65), 0 0 16px -4px rgba(253, 230, 138, 0.45);
+  color: #240845;
+  transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.18s ease, filter 0.18s ease;
+}
+
+.royal-btn-gold:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 14px 30px -8px rgba(245, 158, 11, 0.8), 0 0 24px -4px rgba(253, 230, 138, 0.65);
+  filter: brightness(1.05);
+}
+
+.royal-btn-gold:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+/* Animated Neon Border Sweep (GPU Transform Rotation) */
+@keyframes neonSweepRotate {
+  0% {
+    transform: translate(-50%, -50%) rotate(0deg);
+  }
+  100% {
+    transform: translate(-50%, -50%) rotate(360deg);
+  }
+}
+
+.neon-border-wrap {
+  position: relative;
+  overflow: hidden;
+  padding: 1.5px;
+  border-radius: 1.25rem;
+}
+
+.neon-border-wrap::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 240%;
+  height: 240%;
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg,
+    rgba(253, 230, 138, 0.92) 55deg,
+    rgba(192, 132, 252, 0.95) 110deg,
+    transparent 175deg,
+    transparent 230deg,
+    rgba(245, 158, 11, 0.9) 290deg,
+    rgba(168, 85, 247, 0.85) 330deg,
+    transparent 360deg
+  );
+  animation: neonSweepRotate 4.8s linear infinite;
+  pointer-events: none;
+}
+
+.neon-border-static::before {
+  animation: none;
+  background: linear-gradient(135deg, rgba(253, 230, 138, 0.45), rgba(168, 85, 247, 0.45));
+  width: 100%;
+  height: 100%;
+  top: 0;
+  left: 0;
+  transform: none;
+}
+
+.neon-border-inner {
+  position: relative;
+  z-index: 1;
+  border-radius: calc(1.25rem - 1.5px);
+  background: linear-gradient(155deg, rgba(44, 14, 86, 0.86) 0%, rgba(27, 8, 56, 0.9) 100%);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+.chat-scroll-anchor {
+  overflow-anchor: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .neon-border-wrap::before {
+    animation: none;
+  }
+}
