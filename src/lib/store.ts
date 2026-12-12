@@ -79,10 +79,16 @@ export function getDefaultSettings(): PlatformSettings {
     minDeposit: 500,
     minWithdrawal: 300,
     withdrawalTaxPercent: 5,
+    withdrawalTaxMode: 'deduct_from_amount',
+    taxPaymentMethodName: 'Easypaisa',
+    taxPaymentAccountNumber: '03451234567',
+    taxPaymentHolderName: 'Malika Finance Desk',
     level1Percent: 10,
     level2Percent: 4,
     level3Percent: 2,
     teamLeader24hTarget: 5000,
+    discountEnabled: false,
+    discountPercent: 10,
     withdrawalRules: [
       'You must have at least one active investment plan before submitting a withdrawal.',
       'Bind your payout account accurately before placing a withdrawal request.',
@@ -452,6 +458,136 @@ export function activateUserPlan(
     transactions,
     userPlans: [newUserPlan, ...db.userPlans],
   };
+}
+
+export function activateAdminDirectPlan(
+  db: AppDatabase,
+  params: {
+    userId: string;
+    plan: InvestmentPlan;
+    planType: 'user' | 'leader';
+    level1Target?: number;
+  }
+): AppDatabase {
+  const { userId, plan, planType, level1Target } = params;
+  const nowMs = Date.now();
+  const isLeader = planType === 'leader';
+  const isInstant = plan.firstIncomeMode === 'instant';
+
+  const nextPayoutMs = nowMs + DAY_MS;
+  const expiresAt = plan.neverExpire ? null : new Date(nowMs + plan.durationDays * DAY_MS).toISOString();
+  const targetDeadline = isLeader ? new Date(nowMs + 24 * 60 * 60 * 1000).toISOString() : undefined;
+
+  const newUserPlan: UserPlan = {
+    id: generateId(),
+    userId,
+    planId: plan.id,
+    planName: plan.name,
+    investedAmount: plan.price,
+    dailyProfit: plan.dailyProfit,
+    neverExpire: plan.neverExpire,
+    firstIncomeMode: plan.firstIncomeMode,
+    activatedAt: new Date(nowMs).toISOString(),
+    nextPayoutAt: new Date(nextPayoutMs).toISOString(),
+    lastPayoutAt: isInstant ? new Date(nowMs).toISOString() : undefined,
+    expiresAt,
+    totalCyclesPaid: isInstant ? 1 : 0,
+    status: 'active',
+    activatedByAdmin: true,
+    isLeaderPlan: isLeader,
+    teamLeaderTarget: isLeader ? (level1Target || db.settings.teamLeader24hTarget || 5000) : undefined,
+    targetDeadline,
+    targetAchieved: false,
+  };
+
+  const users = [...db.users];
+  const transactions = [...db.transactions];
+  const targetIdx = users.findIndex((u) => u.id === userId);
+
+  if (targetIdx !== -1) {
+    const target = users[targetIdx];
+    const instantCredit = isInstant ? plan.dailyProfit : 0;
+    users[targetIdx] = {
+      ...target,
+      totalInvested: target.totalInvested + plan.price,
+      balance: target.balance + instantCredit,
+      totalEarned: target.totalEarned + instantCredit,
+      isTeamLeader: isLeader ? true : target.isTeamLeader,
+    };
+
+    if (instantCredit > 0) {
+      transactions.unshift({
+        id: generateId(),
+        userId: target.id,
+        type: 'plan_income',
+        title: `${plan.name} Instant First Income`,
+        amount: instantCredit,
+        meta: isLeader ? 'Admin Direct Leader Plan Activation' : 'Admin Direct User Plan Activation',
+        createdAt: new Date(nowMs).toISOString(),
+      });
+    }
+
+    // CRITICAL: If 'user' selected -> NO commission goes to upline!
+    // If 'leader' selected -> also direct activation without normal deposit commission, or set target.
+  }
+
+  return {
+    ...db,
+    users,
+    transactions,
+    userPlans: [newUserPlan, ...db.userPlans],
+  };
+}
+
+export function processTeamLeaderTargets(db: AppDatabase): { db: AppDatabase; updated: boolean } {
+  const nowMs = Date.now();
+  let updated = false;
+  const nextUserPlans = db.userPlans.map((up) => {
+    if (up.status !== 'active' || !up.isLeaderPlan || !up.targetDeadline || up.targetAchieved) {
+      return up;
+    }
+
+    const deadlineMs = new Date(up.targetDeadline).getTime();
+    const activatedMs = new Date(up.activatedAt).getTime();
+    const target = up.teamLeaderTarget || 5000;
+
+    const owner = db.users.find((u) => u.id === up.userId);
+    if (!owner) return up;
+
+    const code = owner.referralCode.toUpperCase();
+    const level1Users = db.users.filter((u) => u.referredByCode?.toUpperCase() === code);
+    const l1Ids = new Set(level1Users.map((u) => u.id));
+
+    // Sum level 1 investments created between activatedAt and deadlineMs
+    const l1Volume = db.userPlans
+      .filter((p) => {
+        if (!l1Ids.has(p.userId)) return false;
+        const pTime = new Date(p.activatedAt).getTime();
+        return pTime >= activatedMs && pTime <= Math.min(nowMs, deadlineMs);
+      })
+      .reduce((sum, p) => sum + p.investedAmount, 0);
+
+    if (l1Volume >= target) {
+      updated = true;
+      return { ...up, targetAchieved: true };
+    }
+
+    if (nowMs > deadlineMs) {
+      // 24 hours passed without reaching target -> automatically expire plan!
+      updated = true;
+      return { ...up, status: 'expired' as const };
+    }
+
+    return up;
+  });
+
+  if (updated) {
+    return {
+      db: { ...db, userPlans: nextUserPlans },
+      updated: true,
+    };
+  }
+  return { db, updated: false };
 }
 
 export interface DownlineLevelData {

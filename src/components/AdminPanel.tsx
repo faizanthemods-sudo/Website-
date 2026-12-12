@@ -1,17 +1,25 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import { AI_ICONS } from '../lib/assets';
 import { getCachedAssetSrc } from '../lib/assetCache';
 import { sanitizeUrl, uploadImageToImgBB } from '../lib/imgbb';
 import {
+  activateAdminDirectPlan,
   activateUserPlan,
   consumeRelayMessagesForAdmin,
   generateId,
   getTeamDownline,
   getUnreadCountForAdmin,
   loadAdminChatArchive,
+  normalizePhone,
   saveAdminChatArchive,
 } from '../lib/store';
-import { getSupabaseDiagnostics, isSupabaseConfigured } from '../lib/supabase';
+import {
+  deleteProofFromSupabase,
+  getSupabaseDiagnostics,
+  isSupabaseConfigured,
+  sendChatMessageDirectly,
+} from '../lib/supabase';
 import type {
   AppDatabase,
   ChatMessage,
@@ -22,7 +30,8 @@ import type {
   PromoCode,
   User,
 } from '../types';
-import { MalikaLogoImage, RoyalSvg } from './RoyalIcons';
+import { MalikaLogoImage, PaymentMethodBrandIcon, RoyalSvg } from './RoyalIcons';
+import { showToast } from './ToastPortal';
 
 interface AdminPanelProps {
   db: AppDatabase;
@@ -38,6 +47,7 @@ type AdminSection =
   | 'withdrawals'
   | 'screenshots'
   | 'plans'
+  | 'active_plans'
   | 'promos'
   | 'methods'
   | 'users'
@@ -97,10 +107,55 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [uploadingLogo, setUploadingLogo] = useState(false);
 
   const [proofRewards, setProofRewards] = useState<Record<string, number>>({});
+  const [deletingProofId, setDeletingProofId] = useState<string | null>(null);
   const [userSearch, setUserSearch] = useState('');
   const [inspectedUser, setInspectedUser] = useState<User | null>(null);
   const [balanceAdjustUser, setBalanceAdjustUser] = useState<User | null>(null);
   const [balanceAdjustAmount, setBalanceAdjustAmount] = useState('');
+  const [previewLightboxUrl, setPreviewLightboxUrl] = useState<string | null>(null);
+  const [depositTab, setDepositTab] = useState<'pending' | 'approved' | 'rejected'>('pending');
+  const [withdrawalTab, setWithdrawalTab] = useState<'pending' | 'approved' | 'rejected'>('pending');
+  const [isSideDrawerOpen, setIsSideDrawerOpen] = useState(false);
+
+  // Active Plans Section state
+  const [apPhoneInput, setApPhoneInput] = useState('');
+  const [apSelectedPlanId, setApSelectedPlanId] = useState(db.plans[0]?.id || '');
+  const [apPlanType, setApPlanType] = useState<'user' | 'leader'>('user');
+  const [apLevel1Target, setApLevel1Target] = useState('5000');
+
+  const lookupUserForActivePlan = db.users.find(
+    (u) =>
+      u.role !== 'admin' &&
+      (normalizePhone(u.phone) === normalizePhone(apPhoneInput) || u.phone.includes(apPhoneInput.trim()))
+  );
+
+  const handleActivateAdminPlan = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!lookupUserForActivePlan) {
+      showToast({ type: 'error', title: 'User Not Found', message: 'Please enter a valid registered user phone number.' });
+      return;
+    }
+    const plan = db.plans.find((p) => p.id === apSelectedPlanId);
+    if (!plan) {
+      showToast({ type: 'error', title: 'Plan Required', message: 'Please select an investment plan.' });
+      return;
+    }
+
+    const nextDb = activateAdminDirectPlan(db, {
+      userId: lookupUserForActivePlan.id,
+      plan,
+      planType: apPlanType,
+      level1Target: apPlanType === 'leader' ? Number(apLevel1Target) || 5000 : undefined,
+    });
+
+    onUpdateDb(nextDb);
+    flashNotice(
+      apPlanType === 'user'
+        ? `Activated ${plan.name} for ${lookupUserForActivePlan.name} (No upline commission).`
+        : `Activated ${plan.name} (Leader Plan) for ${lookupUserForActivePlan.name}. 24h Target: Rs. ${Number(apLevel1Target || 5000).toLocaleString()}.`
+    );
+    setApPhoneInput('');
+  };
 
   // Admin Live Chat state
   const [selectedChatUserId, setSelectedChatUserId] = useState<string>(
@@ -111,7 +166,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   );
   const [chatInput, setChatInput] = useState('');
   const [uploadingChatImg, setUploadingChatImg] = useState(false);
-  const [adminToast, setAdminToast] = useState<ChatMessage | null>(null);
   const lastAdminNotifiedIdsRef = useRef<Set<string>>(new Set());
   const adminChatScrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -137,9 +191,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       !lastAdminNotifiedIdsRef.current.has(latest.id)
     ) {
       lastAdminNotifiedIdsRef.current.add(latest.id);
-      setAdminToast(latest);
-      const timer = window.setTimeout(() => setAdminToast(null), 5000);
-      return () => window.clearTimeout(timer);
+      showToast({
+        type: 'chat',
+        title: `${latest.senderName} · Live Chat Message`,
+        message: latest.text || 'Sent a photo',
+        actionLabel: 'Reply',
+        onAction: () => {
+          setSelectedChatUserId(latest.threadUserId);
+          setSection('chat');
+        },
+        durationMs: 5500,
+      });
     }
   }, [db.chatRelayQueue, section, selectedChatUserId]);
 
@@ -162,6 +224,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const flashNotice = (msg: string) => {
     setNotice(msg);
+    showToast({ type: 'success', title: 'Admin Action', message: msg });
     window.setTimeout(() => setNotice(''), 4000);
   };
 
@@ -218,6 +281,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const wd = db.withdrawals.find((w) => w.id === wdId);
     if (!wd || wd.status !== 'pending') return;
 
+    const isModeB = wd.taxMode === 'pay_first';
+
     const nextWithdrawals = db.withdrawals.map((w) =>
       w.id === wdId
         ? {
@@ -245,7 +310,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       ) {
         return {
           ...tx,
-          meta: `${approve ? 'Approved' : 'Rejected & Refunded'} · ${wd.accountNumber}`,
+          meta: `${approve ? 'Approved' : 'Rejected & Refunded'} · ${wd.accountNumber}${
+            isModeB ? (approve ? ' · Tax Paid & Verified' : ' · Tax Proof Rejected') : ''
+          }`,
         };
       }
       return tx;
@@ -259,7 +326,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     });
     flashNotice(
       approve
-        ? `Withdrawal of Rs. ${wd.netAmount.toLocaleString()} net approved for ${wd.userName}.`
+        ? isModeB
+          ? `Withdrawal of Rs. ${wd.grossAmount.toLocaleString()} & Advance Tax proof both APPROVED for ${wd.userName}.`
+          : `Withdrawal of Rs. ${wd.netAmount.toLocaleString()} net approved for ${wd.userName}.`
+        : isModeB
+        ? `Withdrawal & Advance Tax payment both REJECTED. Rs. ${wd.grossAmount.toLocaleString()} refunded to ${wd.userName}.`
         : `Withdrawal rejected and Rs. ${wd.grossAmount.toLocaleString()} refunded to ${wd.userName}.`
     );
   };
@@ -381,6 +452,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         ? `Proof accepted & Rs. ${clampedReward} reward credited to ${prf.userName}.`
         : `Proof rejected for ${prf.userName}.`
     );
+  };
+
+  const handleDeleteProof = async (proofId: string) => {
+    const prf = db.proofs.find((p) => p.id === proofId);
+    if (!prf || deletingProofId) return;
+    setDeletingProofId(proofId);
+
+    const res = await deleteProofFromSupabase(proofId);
+    if (!res.ok) {
+      setDeletingProofId(null);
+      showToast({
+        type: 'error',
+        title: 'Delete Failed',
+        message: res.error || 'Could not remove proof from database.',
+      });
+      return;
+    }
+
+    onUpdateDb({
+      ...db,
+      proofs: db.proofs.filter((p) => p.id !== proofId),
+    });
+    setDeletingProofId(null);
+    flashNotice(`Deleted withdrawal proof by ${prf.userName} from database & showcase.`);
   };
 
   const resetPlanForm = () => {
@@ -576,6 +671,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       ...db,
       chatRelayQueue: [...db.chatRelayQueue, msg],
     });
+    void sendChatMessageDirectly(msg);
     setChatInput('');
   };
 
@@ -612,7 +708,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       label: 'Screenshots',
       badge: pendingWhatsapp.length + pendingProofs.length,
     },
-    { id: 'plans', label: 'Plans & Activate' },
+    { id: 'plans', label: 'Plans' },
+    {
+      id: 'active_plans',
+      label: 'Active Plans',
+      badge: db.userPlans.filter((p) => p.isLeaderPlan && p.status === 'active').length,
+    },
     { id: 'promos', label: 'Promo Codes', badge: promoCodes.length },
     { id: 'methods', label: 'Payment Methods' },
     { id: 'users', label: 'Users & Leaders' },
@@ -625,51 +726,106 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     : [];
 
   return (
-    <div className="space-y-6">
-      {adminToast && (
-        <button
-          type="button"
-          onClick={() => {
-            setSelectedChatUserId(adminToast.threadUserId);
-            setSection('chat');
-            setAdminToast(null);
-          }}
-          className="fixed top-4 left-1/2 -translate-x-1/2 z-[70] w-[92%] max-w-md bg-[#2F0A5E]/95 backdrop-blur-lg text-white rounded-2xl shadow-2xl border border-[#FDE68A]/70 px-4 py-3 flex items-center gap-3 text-left cursor-pointer"
-        >
-          <span className="w-9 h-9 rounded-full bg-emerald-600 flex items-center justify-center shrink-0">
-            <RoyalSvg kind="bell" className="w-4 h-4" />
-          </span>
-          <div className="min-w-0 flex-1">
-            <p className="text-xs font-bold text-[#FDE68A]">
-              {adminToast.senderName} · Live Chat Message
-            </p>
-            <p className="text-xs text-purple-100 truncate">
-              {adminToast.text || 'Sent a photo'}
-            </p>
-          </div>
-          <span className="text-[11px] font-semibold text-emerald-300">Reply</span>
-        </button>
-      )}
+    <div className="min-h-screen bg-[#110122] text-white p-4 sm:p-6 lg:p-8 space-y-6 relative">
+      {/* Side Menu Drawer (Hamburger Menu) */}
+      <AnimatePresence>
+        {isSideDrawerOpen && (
+          <div className="fixed inset-0 z-[9999] bg-black/80 backdrop-blur-sm flex">
+            <motion.div
+              initial={{ x: -280, opacity: 0 }}
+              animate={{ x: 0, opacity: 1 }}
+              exit={{ x: -280, opacity: 0 }}
+              transition={{ duration: 0.2 }}
+              className="w-72 bg-[#1B0738] border-r border-[#FDE68A]/30 p-5 flex flex-col justify-between h-full shadow-2xl"
+            >
+              <div className="space-y-4">
+                <div className="flex items-center justify-between pb-4 border-b border-[#FDE68A]/20">
+                  <div className="flex items-center gap-3">
+                    <MalikaLogoImage className="w-10 h-10 shrink-0" />
+                    <span className="font-display font-bold text-base text-[#FDE68A]">Admin Menu</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsSideDrawerOpen(false)}
+                    className="w-8 h-8 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold flex items-center justify-center cursor-pointer"
+                  >
+                    ✕
+                  </button>
+                </div>
 
-      {/* Admin Header with Official Logo */}
-      <div className="royal-velvet-card rounded-3xl p-5 sm:p-6 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-center gap-4">
-          <MalikaLogoImage className="w-14 h-14 shrink-0" />
-          <div>
-            <h1 className="font-display text-2xl font-bold text-[#FDE68A]">
-              Malika Project Admin Command
-            </h1>
-            <p className="text-xs text-purple-100 mt-0.5">
-              Full control over plans, never-expire activations, Promo Codes, Team Leaders &amp; Supabase
-            </p>
+                <nav className="space-y-1.5 overflow-y-auto max-h-[75vh]">
+                  {navItems.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        setSection(item.id);
+                        setIsSideDrawerOpen(false);
+                      }}
+                      className={`w-full px-4 py-3 rounded-xl text-xs font-bold flex items-center justify-between transition-all cursor-pointer ${
+                        section === item.id
+                          ? 'royal-btn-gold text-[#1E0B36]'
+                          : 'text-purple-200 hover:bg-white/10 hover:text-white'
+                      }`}
+                    >
+                      <span>{item.label}</span>
+                      {item.badge !== undefined && item.badge > 0 && (
+                        <span className="px-2 py-0.5 rounded-full bg-amber-400 text-[#1E0B36] text-[10px] font-mono font-bold tabular-nums">
+                          {item.badge}
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                </nav>
+              </div>
+
+              <div className="pt-4 border-t border-[#FDE68A]/20">
+                <button
+                  type="button"
+                  onClick={onExitAdmin}
+                  className="w-full h-11 rounded-xl bg-red-600/20 border border-red-400/40 text-red-200 text-xs font-bold hover:bg-red-600/30 cursor-pointer"
+                >
+                  Back to Main Website
+                </button>
+              </div>
+            </motion.div>
+            <div className="flex-1" onClick={() => setIsSideDrawerOpen(false)} />
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Full-Screen Admin Header with Hamburger & Back to Main Website button */}
+      <div className="royal-velvet-card rounded-3xl p-4 sm:p-6 text-white flex items-center justify-between gap-4 border border-[#FDE68A]/40 shadow-xl">
+        <div className="flex items-center gap-3.5">
+          <button
+            type="button"
+            onClick={() => setIsSideDrawerOpen(true)}
+            className="w-11 h-11 rounded-2xl bg-[#280A52] border border-[#FDE68A]/40 text-[#FDE68A] hover:bg-[#340F6A] flex items-center justify-center cursor-pointer shadow-md shrink-0"
+            aria-label="Open Admin Menu"
+          >
+            <svg viewBox="0 0 24 24" fill="none" className="w-6 h-6" stroke="currentColor" strokeWidth="2">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M4 6h16M4 12h16M4 18h16" />
+            </svg>
+          </button>
+          <div className="flex items-center gap-3">
+            <MalikaLogoImage className="w-12 h-12 shrink-0 hidden sm:block" />
+            <div>
+              <h1 className="font-display text-lg sm:text-2xl font-bold text-[#FDE68A]">
+                Admin Command Center
+              </h1>
+              <p className="text-xs text-purple-100 hidden sm:block">
+                Full control over deposits, withdrawals, proofs, plans, and platform settings
+              </p>
+            </div>
           </div>
         </div>
+
         <button
           type="button"
           onClick={onExitAdmin}
-          className="h-10 px-4 rounded-xl royal-btn-glow text-white text-xs font-semibold cursor-pointer self-start sm:self-auto"
+          className="h-11 px-5 rounded-xl royal-btn-gold text-xs font-extrabold cursor-pointer whitespace-nowrap shadow-md transition-transform active:scale-95"
         >
-          Back to Main Site
+          Back to Main Website
         </button>
       </div>
 
@@ -702,29 +858,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           </pre>
         </div>
       )}
-
-      {/* Admin Tabs */}
-      <div className="flex flex-wrap gap-1.5 royal-glass-card p-2 rounded-2xl">
-        {navItems.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            onClick={() => setSection(item.id)}
-            className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
-              section === item.id
-                ? 'royal-btn-gold shadow-sm font-bold'
-                : 'text-purple-100 hover:bg-white/10'
-            }`}
-          >
-            <span>{item.label}</span>
-            {item.badge !== undefined && item.badge > 0 && (
-              <span className="px-1.5 py-0.5 rounded-full bg-amber-400 text-[#1E0B36] text-[10px] font-mono font-bold tabular-nums">
-                {item.badge}
-              </span>
-            )}
-          </button>
-        ))}
-      </div>
 
       {notice && (
         <div className="p-4 rounded-2xl bg-emerald-500/20 border border-emerald-400/50 text-emerald-100 text-sm font-medium">
@@ -817,62 +950,101 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       {/* 2. DEPOSITS QUEUE */}
       {section === 'deposits' && (
         <div className="royal-glass-card rounded-3xl p-5 sm:p-6 space-y-4">
-          <h2 className="font-display font-bold text-lg text-[#FDE68A]">
-            Deposit Requests ({db.deposits.length})
-          </h2>
-          {db.deposits.length === 0 ? (
-            <p className="text-xs text-purple-200/80 py-6 text-center">No deposit submissions yet.</p>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <h2 className="font-display font-bold text-lg text-[#FDE68A]">
+              Deposit Requests ({db.deposits.length})
+            </h2>
+            {/* 3 Sub-tabs */}
+            <div className="flex items-center gap-1.5 bg-[#17052C] p-1.5 rounded-2xl border border-[#FDE68A]/30">
+              {(['pending', 'approved', 'rejected'] as const).map((tab) => {
+                const count = db.deposits.filter((d) => d.status === tab).length;
+                return (
+                  <button
+                    key={tab}
+                    type="button"
+                    onClick={() => setDepositTab(tab)}
+                    className={`px-3.5 py-1.5 rounded-xl text-xs font-bold capitalize transition-all cursor-pointer ${
+                      depositTab === tab
+                        ? 'royal-btn-gold text-[#1E0B36]'
+                        : 'text-purple-200 hover:text-white'
+                    }`}
+                  >
+                    {tab} ({count})
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {db.deposits.filter((d) => d.status === depositTab).length === 0 ? (
+            <p className="text-xs text-purple-200/80 py-8 text-center">
+              No {depositTab} deposit requests found.
+            </p>
           ) : (
             <div className="space-y-4">
-              {db.deposits.map((dep) => (
-                <div
-                  key={dep.id}
-                  className="rounded-2xl border border-[#FDE68A]/35 bg-[#1B0738]/75 p-4 flex flex-col md:flex-row gap-4 justify-between"
-                >
-                  <div className="flex gap-4">
-                    <img
-                      src={sanitizeUrl(dep.screenshotUrl)}
-                      alt="Deposit proof"
-                      referrerPolicy="no-referrer"
-                      className="w-24 h-24 rounded-xl object-cover border border-[#FDE68A]/40 bg-black/20 shrink-0"
-                    />
-                    <div className="space-y-1 text-xs">
-                      <p className="font-bold text-sm text-white">
-                        {dep.userName} · <span className="font-mono text-[#FDE68A]">{dep.userPhone}</span>
-                      </p>
-                      <p className="text-purple-100 font-semibold">
-                        {dep.planName} · Rs. {dep.amount.toLocaleString()} via {dep.methodName}
-                      </p>
-                      {dep.transactionNote && (
-                        <p className="text-purple-200">Note/TID: {dep.transactionNote}</p>
-                      )}
-                      <p className="text-purple-300/80">
-                        {new Date(dep.createdAt).toLocaleString()} · Status:{' '}
-                        <span className="font-bold uppercase text-[#FDE68A]">{dep.status}</span>
-                      </p>
+              {db.deposits
+                .filter((d) => d.status === depositTab)
+                .map((dep) => (
+                  <div
+                    key={dep.id}
+                    className="rounded-2xl border border-[#FDE68A]/35 bg-[#1B0738]/75 p-4 flex flex-col md:flex-row gap-4 justify-between items-start md:items-center"
+                  >
+                    <div className="flex gap-4 items-center">
+                      <img
+                        src={sanitizeUrl(dep.screenshotUrl)}
+                        alt="Deposit proof"
+                        referrerPolicy="no-referrer"
+                        onClick={() => setPreviewLightboxUrl(dep.screenshotUrl || null)}
+                        className="w-20 h-20 rounded-xl object-cover border border-[#FDE68A]/40 bg-black/20 shrink-0 cursor-pointer hover:scale-105 transition-transform"
+                        title="Click to zoom receipt"
+                      />
+                      <div className="space-y-1 text-xs">
+                        <p className="font-bold text-sm text-white">
+                          {dep.userName} · <span className="font-mono text-[#FDE68A]">{dep.userPhone}</span>
+                        </p>
+                        <p className="text-purple-100 font-semibold">
+                          {dep.planName} · Rs. {dep.amount.toLocaleString()} via {dep.methodName}
+                        </p>
+                        {dep.transactionNote && (
+                          <p className="text-purple-200 font-mono">Note/TID: {dep.transactionNote}</p>
+                        )}
+                        <p className="text-purple-300/80">
+                          {new Date(dep.createdAt).toLocaleString()} · Status:{' '}
+                          <span
+                            className={`font-bold uppercase ${
+                              dep.status === 'approved'
+                                ? 'text-emerald-300'
+                                : dep.status === 'rejected'
+                                ? 'text-red-400'
+                                : 'text-[#FDE68A]'
+                            }`}
+                          >
+                            {dep.status}
+                          </span>
+                        </p>
+                      </div>
                     </div>
-                  </div>
 
-                  {dep.status === 'pending' && (
-                    <div className="flex items-center gap-2 self-end md:self-center">
-                      <button
-                        type="button"
-                        onClick={() => handleReviewDeposit(dep.id, true)}
-                        className="px-4 h-10 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer"
-                      >
-                        Approve &amp; Activate
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleReviewDeposit(dep.id, false)}
-                        className="px-4 h-10 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold cursor-pointer"
-                      >
-                        Reject
-                      </button>
-                    </div>
-                  )}
-                </div>
-              ))}
+                    {dep.status === 'pending' && (
+                      <div className="flex items-center gap-2 self-end md:self-center">
+                        <button
+                          type="button"
+                          onClick={() => handleReviewDeposit(dep.id, true)}
+                          className="px-4 h-10 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer transition-transform active:scale-95 shadow-md"
+                        >
+                          Approve &amp; Activate
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleReviewDeposit(dep.id, false)}
+                          className="px-4 h-10 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold cursor-pointer transition-transform active:scale-95 shadow-md"
+                        >
+                          Reject
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
             </div>
           )}
         </div>
@@ -881,58 +1053,157 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       {/* 3. WITHDRAWALS QUEUE */}
       {section === 'withdrawals' && (
         <div className="royal-glass-card rounded-3xl p-5 sm:p-6 space-y-4">
-          <h2 className="font-display font-bold text-lg text-[#FDE68A]">
-            Withdrawal Requests ({db.withdrawals.length})
-          </h2>
-          {db.withdrawals.length === 0 ? (
-            <p className="text-xs text-purple-200/80 py-6 text-center">No withdrawal requests yet.</p>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="font-display font-bold text-lg text-[#FDE68A]">
+                Withdrawal Requests ({db.withdrawals.length})
+              </h2>
+              <p className="text-xs text-purple-200">
+                Active Tax Mode:{' '}
+                <span className="font-bold text-[#FDE68A] uppercase">
+                  {db.settings.withdrawalTaxMode === 'pay_first'
+                    ? 'Mode B · User Pays Tax First'
+                    : 'Mode A · Deduct from Amount'}
+                </span>
+              </p>
+            </div>
+            {/* 3 Sub-tabs */}
+            <div className="flex items-center gap-1.5 bg-[#17052C] p-1.5 rounded-2xl border border-[#FDE68A]/30">
+              {(['pending', 'approved', 'rejected'] as const).map((tab) => {
+                const count = db.withdrawals.filter((w) => w.status === tab).length;
+                return (
+                  <button
+                    key={tab}
+                    type="button"
+                    onClick={() => setWithdrawalTab(tab)}
+                    className={`px-3.5 py-1.5 rounded-xl text-xs font-bold capitalize transition-all cursor-pointer ${
+                      withdrawalTab === tab
+                        ? 'royal-btn-gold text-[#1E0B36]'
+                        : 'text-purple-200 hover:text-white'
+                    }`}
+                  >
+                    {tab} ({count})
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {db.withdrawals.filter((w) => w.status === withdrawalTab).length === 0 ? (
+            <p className="text-xs text-purple-200/80 py-8 text-center">
+              No {withdrawalTab} withdrawal requests found.
+            </p>
           ) : (
             <div className="space-y-3">
-              {db.withdrawals.map((wd) => (
-                <div
-                  key={wd.id}
-                  className="rounded-2xl border border-[#FDE68A]/35 bg-[#1B0738]/75 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-                >
-                  <div className="space-y-1 text-xs">
-                    <p className="font-bold text-sm text-white">
-                      {wd.userName} ({wd.userPhone})
-                    </p>
-                    <p className="text-purple-100 font-semibold">
-                      {wd.methodName} · {wd.accountNumber} · Holder: {wd.holderName}
-                    </p>
-                    <p className="font-mono text-purple-100 tabular-nums">
-                      Gross: Rs. {wd.grossAmount.toLocaleString()} · Tax ({wd.taxPercent}%): Rs.{' '}
-                      {wd.taxAmount.toLocaleString()} ·{' '}
-                      <span className="font-bold text-emerald-300">
-                        Net Pay: Rs. {wd.netAmount.toLocaleString()}
-                      </span>
-                    </p>
-                    <p className="text-purple-300/80">
-                      {new Date(wd.createdAt).toLocaleString()} · Status:{' '}
-                      <span className="font-bold uppercase text-[#FDE68A]">{wd.status}</span>
-                    </p>
-                  </div>
+              {db.withdrawals
+                .filter((w) => w.status === withdrawalTab)
+                .map((wd) => {
+                  const isModeB = wd.taxMode === 'pay_first';
+                  return (
+                    <div
+                      key={wd.id}
+                      className="rounded-2xl border border-[#FDE68A]/35 bg-[#1B0738]/75 p-4 flex flex-col md:flex-row md:items-center justify-between gap-4"
+                    >
+                      <div className="flex items-start gap-3.5 min-w-0">
+                        <PaymentMethodBrandIcon
+                          methodName={wd.methodName}
+                          className="w-12 h-12 shrink-0 mt-0.5"
+                        />
 
-                  {wd.status === 'pending' && (
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => handleReviewWithdrawal(wd.id, true)}
-                        className="px-4 h-10 rounded-xl bg-emerald-600 text-white text-xs font-semibold cursor-pointer"
-                      >
-                        Approve Payout
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleReviewWithdrawal(wd.id, false)}
-                        className="px-4 h-10 rounded-xl bg-red-600 text-white text-xs font-semibold cursor-pointer"
-                      >
-                        Reject &amp; Refund
-                      </button>
+                        <div className="space-y-1 text-xs min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <p className="font-bold text-sm text-white">{wd.userName}</p>
+                            <span className="font-mono text-purple-300">({wd.userPhone})</span>
+                            {isModeB ? (
+                              <span className="px-2 py-0.5 rounded-full bg-amber-400/20 border border-amber-300/40 text-[10px] font-bold text-[#FDE68A]">
+                                Mode B · Advance Tax Paid
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded-full bg-purple-500/20 border border-purple-400/40 text-[10px] font-semibold text-purple-200">
+                                Mode A · Deduct
+                              </span>
+                            )}
+                          </div>
+
+                          <p className="text-purple-100 font-semibold">
+                            {wd.methodName} · <span className="font-mono text-[#FDE68A]">{wd.accountNumber}</span> · Holder: {wd.holderName}
+                          </p>
+
+                          <p className="font-mono text-purple-100 tabular-nums">
+                            Gross: Rs. {wd.grossAmount.toLocaleString()} · Tax ({wd.taxPercent}%): Rs.{' '}
+                            {wd.taxAmount.toLocaleString()} ·{' '}
+                            <span className="font-bold text-emerald-300">
+                              Net Pay: Rs. {wd.netAmount.toLocaleString()}
+                            </span>
+                          </p>
+
+                          {isModeB && wd.taxTransactionNote && (
+                            <p className="text-[11px] text-amber-200/90 font-mono">
+                              Note/TID: {wd.taxTransactionNote}
+                            </p>
+                          )}
+
+                          <p className="text-purple-300/80">
+                            {new Date(wd.createdAt).toLocaleString()} · Status:{' '}
+                            <span
+                              className={`font-bold uppercase ${
+                                wd.status === 'approved'
+                                  ? 'text-emerald-300'
+                                  : wd.status === 'rejected'
+                                  ? 'text-red-400'
+                                  : 'text-[#FDE68A]'
+                              }`}
+                            >
+                              {wd.status}
+                            </span>
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-3 shrink-0">
+                        {isModeB && wd.taxPaymentScreenshotUrl && (
+                          <div className="flex items-center gap-2 bg-[#120224] p-1.5 rounded-2xl border border-amber-400/40">
+                            <img
+                              src={sanitizeUrl(wd.taxPaymentScreenshotUrl)}
+                              alt="Tax proof"
+                              referrerPolicy="no-referrer"
+                              onClick={() => setPreviewLightboxUrl(wd.taxPaymentScreenshotUrl || null)}
+                              className="w-14 h-14 rounded-xl object-cover border border-amber-400/50 cursor-pointer hover:scale-105 transition-transform"
+                              title="Click to zoom tax screenshot"
+                            />
+                            <div className="pr-1 text-left">
+                              <span className="text-[10px] text-amber-200 font-bold block leading-tight">
+                                Tax Proof
+                              </span>
+                              <span className="font-mono text-[11px] font-bold text-white tabular-nums">
+                                Rs. {wd.taxAmount.toLocaleString()}
+                              </span>
+                            </div>
+                          </div>
+                        )}
+
+                        {wd.status === 'pending' && (
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleReviewWithdrawal(wd.id, true)}
+                              className="px-4 h-10 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer transition-transform active:scale-95 shadow-md"
+                            >
+                              {isModeB ? 'Approve Both (Payout & Tax)' : 'Approve Payout'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleReviewWithdrawal(wd.id, false)}
+                              className="px-4 h-10 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold cursor-pointer transition-transform active:scale-95 shadow-md"
+                            >
+                              {isModeB ? 'Reject Both' : 'Reject & Refund'}
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     </div>
-                  )}
-                </div>
-              ))}
+                  );
+                })}
             </div>
           )}
         </div>
@@ -1026,41 +1297,52 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       </div>
                     </div>
 
-                    {prf.status === 'pending' && (
-                      <div className="flex flex-wrap items-center gap-2">
-                        <label className="text-xs text-purple-100 flex items-center gap-1.5">
-                          <span>Reward (1-10):</span>
-                          <input
-                            type="number"
-                            min={1}
-                            max={10}
-                            placeholder="Auto"
-                            value={proofRewards[prf.id] ?? ''}
-                            onChange={(e) =>
-                              setProofRewards({
-                                ...proofRewards,
-                                [prf.id]: Number(e.target.value),
-                              })
-                            }
-                            className="w-16 h-9 px-2 rounded-lg royal-gaming-input font-mono text-xs"
-                          />
-                        </label>
-                        <button
-                          type="button"
-                          onClick={() => handleReviewProof(prf.id, true)}
-                          className="px-4 h-9 rounded-xl bg-emerald-600 text-white text-xs font-semibold cursor-pointer"
-                        >
-                          Approve &amp; Reward (1–10 PKR)
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleReviewProof(prf.id, false)}
-                          className="px-4 h-9 rounded-xl bg-red-600 text-white text-xs font-semibold cursor-pointer"
-                        >
-                          Reject
-                        </button>
-                      </div>
-                    )}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {prf.status === 'pending' && (
+                        <>
+                          <label className="text-xs text-purple-100 flex items-center gap-1.5">
+                            <span>Reward (1-10):</span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={10}
+                              placeholder="Auto"
+                              value={proofRewards[prf.id] ?? ''}
+                              onChange={(e) =>
+                                setProofRewards({
+                                  ...proofRewards,
+                                  [prf.id]: Number(e.target.value),
+                                })
+                              }
+                              className="w-16 h-9 px-2 rounded-lg royal-gaming-input font-mono text-xs"
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => handleReviewProof(prf.id, true)}
+                            className="px-4 h-9 rounded-xl bg-emerald-600 text-white text-xs font-semibold cursor-pointer"
+                          >
+                            Approve &amp; Reward (1–10 PKR)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleReviewProof(prf.id, false)}
+                            className="px-4 h-9 rounded-xl bg-amber-600 text-white text-xs font-semibold cursor-pointer"
+                          >
+                            Reject
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteProof(prf.id)}
+                        disabled={deletingProofId === prf.id}
+                        className="px-4 h-9 rounded-xl bg-rose-600 hover:bg-rose-500 border border-rose-300/50 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-55"
+                      >
+                        <RoyalSvg kind="trash" className="w-3.5 h-3.5" />
+                        <span>{deletingProofId === prf.id ? 'Deleting...' : 'Delete'}</span>
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -1069,9 +1351,72 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         </div>
       )}
 
-      {/* 5. PLANS & MANUAL NEVER-EXPIRE ACTIVATION */}
+      {/* 5. PLANS & DISCOUNT TOGGLE */}
       {section === 'plans' && (
         <div className="space-y-6">
+          {/* Plans Festival Discount Control */}
+          <div className="royal-glass-card rounded-3xl p-5 sm:p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <h2 className="font-display font-bold text-lg text-[#FDE68A]">
+                  Plans Festival Discount Control
+                </h2>
+                <p className="text-xs text-purple-200 mt-0.5">
+                  Turn ON discount to apply promotional pricing across all plans and trigger gift/rain animation on website.
+                </p>
+              </div>
+
+              <div className="flex items-center gap-3">
+                <span className="text-xs font-bold text-[#FDE68A]">
+                  {db.settings.discountEnabled ? 'Discount Active 🎉' : 'Discount Normal'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextEnabled = !db.settings.discountEnabled;
+                    onUpdateDb({
+                      ...db,
+                      settings: { ...db.settings, discountEnabled: nextEnabled },
+                    });
+                    flashNotice(nextEnabled ? 'Festival Discount activated site-wide!' : 'Discount turned off.');
+                  }}
+                  className={`px-5 py-2.5 rounded-xl font-bold text-xs cursor-pointer transition-all ${
+                    db.settings.discountEnabled
+                      ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-[0_0_15px_rgba(16,185,129,0.5)]'
+                      : 'bg-white/10 hover:bg-white/20 text-purple-200 border border-[#FDE68A]/30'
+                  }`}
+                >
+                  {db.settings.discountEnabled ? 'TURN OFF DISCOUNT' : 'TURN ON DISCOUNT'}
+                </button>
+              </div>
+            </div>
+
+            {db.settings.discountEnabled && (
+              <div className="pt-3 border-t border-[#FDE68A]/20 flex items-center gap-4">
+                <label className="text-xs font-semibold text-[#FDE68A]">
+                  Discount Percentage (%):
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={90}
+                  value={db.settings.discountPercent || 10}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    onUpdateDb({
+                      ...db,
+                      settings: { ...db.settings, discountPercent: val },
+                    });
+                  }}
+                  className="w-28 h-10 px-3 rounded-xl royal-gaming-input font-mono text-sm text-[#FDE68A] font-bold"
+                />
+                <span className="text-xs text-purple-300">
+                  All plan prices discounted by {db.settings.discountPercent || 10}% site-wide.
+                </span>
+              </div>
+            )}
+          </div>
+
           <section className="royal-velvet-card rounded-3xl p-5 sm:p-6 space-y-4">
             <div>
               <h2 className="font-display font-bold text-lg text-[#FDE68A]">
@@ -1282,6 +1627,239 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
             )}
           </section>
+        </div>
+      )}
+
+      {/* ACTIVE PLANS SECTION */}
+      {section === 'active_plans' && (
+        <div className="space-y-6">
+          <div className="royal-glass-card rounded-3xl p-5 sm:p-6 space-y-5">
+            <div>
+              <h2 className="font-display font-bold text-lg text-[#FDE68A]">
+                Direct Plan Activation (User vs Leader)
+              </h2>
+              <p className="text-xs text-purple-200 mt-0.5">
+                Search user by phone number, select a plan, and choose User (no commission) or Leader (24h target cron).
+              </p>
+            </div>
+
+            <form onSubmit={handleActivateAdminPlan} className="space-y-4">
+              <div className="grid sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-[#FDE68A] mb-1.5">
+                    User Phone Number
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={apPhoneInput}
+                    onChange={(e) => setApPhoneInput(e.target.value)}
+                    placeholder="e.g. 03001234567"
+                    className="w-full h-11 px-3.5 rounded-xl royal-gaming-input font-mono text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-[#FDE68A] mb-1.5">
+                    Select Investment Plan
+                  </label>
+                  <select
+                    value={apSelectedPlanId}
+                    onChange={(e) => setApSelectedPlanId(e.target.value)}
+                    className="w-full h-11 px-3.5 rounded-xl royal-gaming-input text-sm"
+                  >
+                    {db.plans.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} (Rs. {p.price.toLocaleString()} · Daily Rs. {p.dailyProfit.toLocaleString()})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* User Details Preview Card */}
+              {apPhoneInput.trim() !== '' && (
+                <div className="rounded-2xl bg-[#160430]/90 border border-[#FDE68A]/30 p-4">
+                  {lookupUserForActivePlan ? (
+                    <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+                      <div>
+                        <span className="block text-[11px] text-purple-300">Target User Found</span>
+                        <span className="font-bold text-sm text-white">{lookupUserForActivePlan.name}</span>
+                        <span className="font-mono text-[#FDE68A] ml-2">({lookupUserForActivePlan.phone})</span>
+                      </div>
+                      <div className="flex gap-4 font-mono">
+                        <span className="text-purple-200">
+                          Balance: <strong className="text-emerald-300">Rs. {lookupUserForActivePlan.balance.toLocaleString()}</strong>
+                        </span>
+                        <span className="text-purple-200">
+                          Invested: <strong className="text-white">Rs. {lookupUserForActivePlan.totalInvested.toLocaleString()}</strong>
+                        </span>
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="text-xs text-amber-300 font-semibold">
+                      No registered user found matching phone &quot;{apPhoneInput}&quot;. Please verify number.
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {/* Choose User or Leader */}
+              <div className="space-y-2">
+                <label className="block text-xs font-semibold text-[#FDE68A]">
+                  Plan Activation Mode
+                </label>
+                <div className="grid sm:grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setApPlanType('user')}
+                    className={`p-4 rounded-2xl border text-left transition-all cursor-pointer ${
+                      apPlanType === 'user'
+                        ? 'royal-btn-gold text-[#1E0B36] border-[#FDE68A] shadow-md font-bold'
+                        : 'bg-[#180534] border-[#FDE68A]/30 text-purple-200 hover:text-white'
+                    }`}
+                  >
+                    <span className="block text-sm font-bold">User Plan</span>
+                    <span className="text-xs opacity-90 block mt-0.5">
+                      Activates plan immediately. No upline referral commission is paid out.
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setApPlanType('leader')}
+                    className={`p-4 rounded-2xl border text-left transition-all cursor-pointer ${
+                      apPlanType === 'leader'
+                        ? 'royal-btn-gold text-[#1E0B36] border-[#FDE68A] shadow-md font-bold'
+                        : 'bg-[#180534] border-[#FDE68A]/30 text-purple-200 hover:text-white'
+                    }`}
+                  >
+                    <span className="block text-sm font-bold">Team Leader Plan</span>
+                    <span className="text-xs opacity-90 block mt-0.5">
+                      Sets a 24-hour Level 1 deposit target. Automatically expires if target is not met.
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Extra Form if Leader selected */}
+              {apPlanType === 'leader' && (
+                <div className="rounded-2xl bg-[#1B0738] border border-amber-400/40 p-4 space-y-3">
+                  <h3 className="text-xs font-bold text-[#FDE68A]">Team Leader 24-Hour Target Settings</h3>
+                  <div>
+                    <label className="block text-xs font-semibold text-purple-200 mb-1">
+                      Level 1 Deposit Target (PKR)
+                    </label>
+                    <input
+                      type="number"
+                      required
+                      min={100}
+                      value={apLevel1Target}
+                      onChange={(e) => setApLevel1Target(e.target.value)}
+                      className="w-full sm:w-64 h-10 px-3 rounded-xl royal-gaming-input font-mono text-sm text-[#FDE68A] font-bold"
+                    />
+                    <p className="text-[11px] text-purple-300 mt-1">
+                      Cron job will continuously check Level 1 downline volume. If target is not reached within 24 hours of activation, plan status automatically updates to &quot;Expired&quot;.
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={!lookupUserForActivePlan}
+                className="royal-sheen-btn w-full h-12 rounded-xl royal-btn-gold font-bold text-sm disabled:opacity-45 cursor-pointer shadow-lg"
+              >
+                Activate Plan Now
+              </button>
+            </form>
+          </div>
+
+          {/* List of All Active / Leader / Expired Plans */}
+          <div className="royal-glass-card rounded-3xl p-5 sm:p-6 space-y-4">
+            <h2 className="font-display font-bold text-lg text-[#FDE68A]">
+              Active &amp; Admin-Activated Plans ({db.userPlans.length})
+            </h2>
+
+            {db.userPlans.length === 0 ? (
+              <p className="text-xs text-purple-200/80 py-6 text-center">
+                No user plans active in the system yet.
+              </p>
+            ) : (
+              <div className="space-y-3">
+                {db.userPlans.map((up) => {
+                  const u = db.users.find((usr) => usr.id === up.userId);
+                  const isLeader = up.isLeaderPlan;
+                  const deadlinePassed = up.targetDeadline ? new Date(up.targetDeadline).getTime() <= Date.now() : false;
+
+                  return (
+                    <div
+                      key={up.id}
+                      className="rounded-2xl border border-[#FDE68A]/30 bg-[#17052C]/80 p-4 flex flex-col md:flex-row md:items-center justify-between gap-4 text-xs"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-bold text-sm text-white">
+                            {u ? u.name : 'Unknown User'}
+                          </span>
+                          <span className="font-mono text-[#FDE68A]">({u ? u.phone : 'N/A'})</span>
+                          {isLeader ? (
+                            <span className="px-2 py-0.5 rounded-full bg-amber-400/20 border border-amber-300/40 text-[10px] font-bold text-[#FDE68A]">
+                              Team Leader Plan (Target: Rs. {(up.teamLeaderTarget || 0).toLocaleString()})
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded-full bg-purple-500/20 border border-purple-400/40 text-[10px] font-semibold text-purple-200">
+                              User Plan (No Upline Commission)
+                            </span>
+                          )}
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                              up.status === 'active'
+                                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
+                                : up.status === 'expired'
+                                ? 'bg-red-500/20 text-red-300 border border-red-400/40'
+                                : 'bg-purple-500/20 text-purple-300'
+                            }`}
+                          >
+                            {up.status}
+                          </span>
+                        </div>
+
+                        <p className="text-purple-100 font-semibold">
+                          {up.planName} · Rs. {up.investedAmount.toLocaleString()} · Daily Rs. {up.dailyProfit.toLocaleString()}
+                        </p>
+
+                        {isLeader && up.targetDeadline && (
+                          <p className="font-mono text-purple-200">
+                            Deadline: {new Date(up.targetDeadline).toLocaleString()} · Target Achieved:{' '}
+                            <strong className={up.targetAchieved ? 'text-emerald-300' : deadlinePassed ? 'text-red-400' : 'text-amber-300'}>
+                              {up.targetAchieved ? 'YES ✓' : deadlinePassed ? 'EXPIRED (Target Missed)' : 'Pending (Within 24h)'}
+                            </strong>
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onUpdateDb({
+                              ...db,
+                              userPlans: db.userPlans.filter((item) => item.id !== up.id),
+                            });
+                            flashNotice('Removed user plan record.');
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-red-600/20 border border-red-400/40 text-red-200 font-semibold cursor-pointer hover:bg-red-600/30"
+                        >
+                          Revoke / Delete
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -1888,7 +2466,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
             <div>
               <label className="block text-xs font-semibold text-[#FDE68A] mb-1">
-                Withdrawal Tax (%) — Transaction History Only
+                Withdrawal Tax Rate (%)
               </label>
               <input
                 type="number"
@@ -1902,6 +2480,141 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 }
                 className="w-full h-11 px-3.5 rounded-xl royal-gaming-input font-mono text-sm"
               />
+            </div>
+
+            {/* WITHDRAWAL TAX MODE & RECEIVING DESK CONFIGURATION */}
+            <div className="sm:col-span-2 lg:col-span-3 rounded-2xl bg-[#140228] border border-[#FDE68A]/35 p-4 space-y-4">
+              <div>
+                <h3 className="text-sm font-bold text-[#FDE68A] flex items-center gap-2">
+                  <RoyalSvg kind="withdraw" className="w-4 h-4 text-[#FDE68A]" />
+                  <span>Withdrawal Tax Logic &amp; Policy Modes</span>
+                </h3>
+                <p className="text-xs text-purple-200 mt-0.5">
+                  Select how withholding tax is enforced when users request withdrawals.
+                </p>
+              </div>
+
+              <div className="grid sm:grid-cols-2 gap-3">
+                <label
+                  onClick={() =>
+                    setSettingsForm({ ...settingsForm, withdrawalTaxMode: 'deduct_from_amount' })
+                  }
+                  className={`p-3.5 rounded-xl border flex flex-col justify-between gap-2 cursor-pointer transition-all ${
+                    settingsForm.withdrawalTaxMode === 'deduct_from_amount'
+                      ? 'bg-amber-400/15 border-amber-300 text-white shadow-[0_0_12px_rgba(253,230,138,0.25)]'
+                      : 'bg-[#1C0637]/70 border-[#FDE68A]/25 text-purple-200 hover:bg-[#250849]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-xs text-[#FDE68A]">Mode A: Deduct from User's Amount</span>
+                    <input
+                      type="radio"
+                      name="withdrawalTaxMode"
+                      checked={settingsForm.withdrawalTaxMode === 'deduct_from_amount'}
+                      onChange={() =>
+                        setSettingsForm({
+                          ...settingsForm,
+                          withdrawalTaxMode: 'deduct_from_amount',
+                        })
+                      }
+                      className="accent-amber-400"
+                    />
+                  </div>
+                  <p className="text-[11px] text-purple-100/90 leading-relaxed">
+                    Tax is deducted silently from user’s requested amount. User does not see tax while requesting, only sees it later in Transaction History.
+                  </p>
+                </label>
+
+                <label
+                  onClick={() =>
+                    setSettingsForm({ ...settingsForm, withdrawalTaxMode: 'pay_first' })
+                  }
+                  className={`p-3.5 rounded-xl border flex flex-col justify-between gap-2 cursor-pointer transition-all ${
+                    settingsForm.withdrawalTaxMode === 'pay_first'
+                      ? 'bg-amber-400/15 border-amber-300 text-white shadow-[0_0_12px_rgba(253,230,138,0.25)]'
+                      : 'bg-[#1C0637]/70 border-[#FDE68A]/25 text-purple-200 hover:bg-[#250849]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-xs text-[#FDE68A]">Mode B: User Must Pay Tax First</span>
+                    <input
+                      type="radio"
+                      name="withdrawalTaxMode"
+                      checked={settingsForm.withdrawalTaxMode === 'pay_first'}
+                      onChange={() =>
+                        setSettingsForm({
+                          ...settingsForm,
+                          withdrawalTaxMode: 'pay_first',
+                        })
+                      }
+                      className="accent-amber-400"
+                    />
+                  </div>
+                  <p className="text-[11px] text-purple-100/90 leading-relaxed">
+                    When user enters amount, a popup with tax details appears. User deposits advance tax and uploads screenshot. Admin verifies &amp; approves or rejects both together.
+                  </p>
+                </label>
+              </div>
+
+              {/* Mode B Advance Tax Collection Desk Account */}
+              <div className="pt-3 border-t border-[#FDE68A]/20">
+                <span className="block text-xs font-bold text-[#FDE68A] mb-2">
+                  Official Advance Tax Collection Desk (Mode B Deposit Account)
+                </span>
+                <div className="grid sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-purple-200 mb-1">
+                      Desk Payout Method
+                    </label>
+                    <input
+                      type="text"
+                      value={settingsForm.taxPaymentMethodName || ''}
+                      onChange={(e) =>
+                        setSettingsForm({
+                          ...settingsForm,
+                          taxPaymentMethodName: e.target.value,
+                        })
+                      }
+                      placeholder="Easypaisa"
+                      className="w-full h-10 px-3 rounded-xl royal-gaming-input text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-purple-200 mb-1">
+                      Desk Account / Mobile Number
+                    </label>
+                    <input
+                      type="text"
+                      value={settingsForm.taxPaymentAccountNumber || ''}
+                      onChange={(e) =>
+                        setSettingsForm({
+                          ...settingsForm,
+                          taxPaymentAccountNumber: e.target.value,
+                        })
+                      }
+                      placeholder="03451234567"
+                      className="w-full h-10 px-3 rounded-xl royal-gaming-input text-xs font-mono tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-purple-200 mb-1">
+                      Desk Account Title / Holder
+                    </label>
+                    <input
+                      type="text"
+                      value={settingsForm.taxPaymentHolderName || ''}
+                      onChange={(e) =>
+                        setSettingsForm({
+                          ...settingsForm,
+                          taxPaymentHolderName: e.target.value,
+                        })
+                      }
+                      placeholder="Malika Finance Desk"
+                      className="w-full h-10 px-3 rounded-xl royal-gaming-input text-xs"
+                    />
+                  </div>
+                </div>
+              </div>
             </div>
 
             <div>
@@ -2115,6 +2828,33 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Screenshot Preview Lightbox */}
+      {previewLightboxUrl && (
+        <div
+          className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/90 backdrop-blur-md"
+          onClick={() => setPreviewLightboxUrl(null)}
+        >
+          <div
+            className="relative max-w-2xl max-h-[90vh] p-2"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={() => setPreviewLightboxUrl(null)}
+              className="absolute -top-3 -right-3 w-8 h-8 rounded-full bg-white/20 text-white font-bold flex items-center justify-center hover:bg-white/40 cursor-pointer"
+            >
+              ✕
+            </button>
+            <img
+              src={sanitizeUrl(previewLightboxUrl)}
+              alt="Screenshot Preview"
+              referrerPolicy="no-referrer"
+              className="max-h-[85vh] max-w-full rounded-2xl object-contain border border-[#FDE68A]/50 shadow-2xl"
+            />
+          </div>
         </div>
       )}
     </div>

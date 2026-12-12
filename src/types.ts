@@ -55,8 +55,12 @@ export interface UserPlan {
   lastPayoutAt?: string;
   expiresAt: string | null;
   totalCyclesPaid: number;
-  status: 'active' | 'completed';
+  status: 'active' | 'completed' | 'expired';
   activatedByAdmin: boolean;
+  isLeaderPlan?: boolean;
+  teamLeaderTarget?: number;
+  targetDeadline?: string;
+  targetAchieved?: boolean;
 }
 
 export interface PaymentMethod {
@@ -88,6 +92,8 @@ export interface DepositRequest {
   reviewedAt?: string;
 }
 
+export type WithdrawalTaxMode = 'deduct_from_amount' | 'pay_first';
+
 export interface WithdrawalRequest {
   id: string;
   userId: string;
@@ -100,6 +106,9 @@ export interface WithdrawalRequest {
   taxPercent: number;
   taxAmount: number;
   netAmount: number;
+  taxMode?: WithdrawalTaxMode;
+  taxPaymentScreenshotUrl?: string;
+  taxTransactionNote?: string;
   status: RequestStatus;
   createdAt: string;
   reviewedAt?: string;
@@ -182,10 +191,16 @@ export interface PlatformSettings {
   minDeposit: number;
   minWithdrawal: number;
   withdrawalTaxPercent: number;
+  withdrawalTaxMode: WithdrawalTaxMode;
+  taxPaymentMethodName?: string;
+  taxPaymentAccountNumber?: string;
+  taxPaymentHolderName?: string;
   level1Percent: number;
   level2Percent: number;
   level3Percent: number;
   teamLeader24hTarget: number;
+  discountEnabled: boolean;
+  discountPercent: number;
   withdrawalRules: string[];
 }
 

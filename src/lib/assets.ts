@@ -10,6 +10,46 @@ export const AI_ICONS = {
   support: '/src/assets/images/icon_support_concierge_1796978339371.jpg',
 } as const;
 
+export const NAV_PNG_ICONS = {
+  home: '/src/assets/images/nav_home_crown.png',
+  proofs: '/src/assets/images/nav_proofs_shield.png',
+  plans: '/src/assets/images/nav_plans_vault.png',
+  team: '/src/assets/images/nav_team_guild.png',
+  more: '/src/assets/images/nav_more_command.png',
+} as const;
+
+export const DASH_PNG_ICONS = {
+  recharge: '/src/assets/images/dash_recharge_gem.png',
+  withdraw: '/src/assets/images/dash_withdraw_payout.png',
+  promo: '/src/assets/images/dash_promo_ticket.png',
+  support: '/src/assets/images/dash_support_crown.png',
+  reactor: '/src/assets/images/dash_active_reactor.png',
+} as const;
+
+export const TEAM_PNG_ICONS = {
+  qr: '/src/assets/images/team_qr_scanner.png',
+  invite: '/src/assets/images/team_invite_scroll.png',
+  tier1: '/src/assets/images/team_tier_gold.png',
+  tier2: '/src/assets/images/team_tier_amethyst.png',
+  tier3: '/src/assets/images/team_tier_diamond.png',
+  commission: '/src/assets/images/team_commission_chest.png',
+} as const;
+
+export const PROOFS_PNG_ICONS = {
+  trophy: '/src/assets/images/proofs_verified_trophy.png',
+  camera: '/src/assets/images/proofs_camera_upload.png',
+  coin: '/src/assets/images/proofs_reward_coin.png',
+} as const;
+
+export const MORE_PNG_ICONS = {
+  transactions: '/src/assets/images/more_ledger_history.png',
+  deposits: '/src/assets/images/more_deposit_vault.png',
+  withdrawals: '/src/assets/images/more_withdraw_purse.png',
+  promo: '/src/assets/images/more_gift_promo.png',
+  support: '/src/assets/images/more_vip_support.png',
+  admin: '/src/assets/images/more_admin_crest.png',
+} as const;
+
 export const AI_BACKGROUNDS = {
   royalVelvet: '/src/assets/images/bg_royal_velvet_gold_1796988241211.jpg',
   royalCrestOrb: '/src/assets/images/bg_royal_crest_orb_1796988241389.jpg',

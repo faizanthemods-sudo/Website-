@@ -1,7 +1,17 @@
-import { AI_BACKGROUNDS, AI_ICONS, AI_THUMBNAILS, OFFICIAL_LOGO_PATH } from './assets';
+import {
+  AI_BACKGROUNDS,
+  AI_ICONS,
+  AI_THUMBNAILS,
+  DASH_PNG_ICONS,
+  MORE_PNG_ICONS,
+  NAV_PNG_ICONS,
+  OFFICIAL_LOGO_PATH,
+  PROOFS_PNG_ICONS,
+  TEAM_PNG_ICONS,
+} from './assets';
 
-const CACHE_NAME = 'malika-royal-assets-v1';
-const CACHE_FLAG_KEY = 'malika_asset_cache_warmed_v1';
+const CACHE_NAME = 'malika-royal-assets-v6';
+const CACHE_FLAG_KEY = 'malika_asset_cache_warmed_v6';
 
 const resolvedObjectUrls = new Map<string, string>();
 let warmStarted = false;
@@ -10,6 +20,11 @@ export function getAllPlatformAssetUrls(): string[] {
   return [
     OFFICIAL_LOGO_PATH,
     ...Object.values(AI_ICONS),
+    ...Object.values(NAV_PNG_ICONS),
+    ...Object.values(DASH_PNG_ICONS),
+    ...Object.values(TEAM_PNG_ICONS),
+    ...Object.values(PROOFS_PNG_ICONS),
+    ...Object.values(MORE_PNG_ICONS),
     ...Object.values(AI_BACKGROUNDS),
     ...Object.values(AI_THUMBNAILS),
   ];

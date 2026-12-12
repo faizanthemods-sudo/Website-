@@ -1,8 +1,22 @@
 import React, { useState } from 'react';
-import { AI_ICONS, AI_THUMBNAILS, OFFICIAL_LOGO_PATH } from '../lib/assets';
+import {
+  AI_ICONS,
+  AI_THUMBNAILS,
+  DASH_PNG_ICONS,
+  MORE_PNG_ICONS,
+  NAV_PNG_ICONS,
+  OFFICIAL_LOGO_PATH,
+  PROOFS_PNG_ICONS,
+  TEAM_PNG_ICONS,
+} from '../lib/assets';
 import { getCachedAssetSrc } from '../lib/assetCache';
 
 type AiIconKey = keyof typeof AI_ICONS;
+export type NavPngIconKey = keyof typeof NAV_PNG_ICONS;
+export type DashPngIconKey = keyof typeof DASH_PNG_ICONS;
+export type TeamPngIconKey = keyof typeof TEAM_PNG_ICONS;
+export type ProofsPngIconKey = keyof typeof PROOFS_PNG_ICONS;
+export type MorePngIconKey = keyof typeof MORE_PNG_ICONS;
 type AiThumbKey = keyof typeof AI_THUMBNAILS;
 
 interface AiIconProps {
@@ -33,6 +47,216 @@ export const AiIconImage: React.FC<AiIconProps> = ({ name, alt, className = 'w-1
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
       className={`object-cover rounded-xl shadow-md border border-[#FDE68A]/55 ${className}`}
+    />
+  );
+};
+
+interface NavPngIconProps {
+  name: NavPngIconKey;
+  alt: string;
+  active?: boolean;
+  className?: string;
+}
+
+export const NavPngIcon: React.FC<NavPngIconProps> = ({
+  name,
+  alt,
+  active = false,
+  className = 'w-8 h-8',
+}) => {
+  const [failed, setFailed] = useState(false);
+  const src = getCachedAssetSrc(NAV_PNG_ICONS[name]);
+
+  if (failed) {
+    return (
+      <span
+        className={`inline-flex items-center justify-center rounded-xl bg-gradient-to-br from-[#6D28D9] to-[#F5C94C] text-[#1E073B] font-display font-bold text-xs shadow-sm ${className}`}
+        aria-label={alt}
+      >
+        {alt.slice(0, 2).toUpperCase()}
+      </span>
+    );
+  }
+
+  return (
+    <img
+      src={src}
+      alt={alt}
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+      className={`object-contain select-none transition-all duration-200 ${
+        active
+          ? 'drop-shadow-[0_0_12px_rgba(253,230,138,0.85)] brightness-110'
+          : 'drop-shadow-[0_3px_6px_rgba(12,3,28,0.8)] brightness-95'
+      } ${className}`}
+    />
+  );
+};
+
+interface DashPngIconProps {
+  name: DashPngIconKey;
+  alt: string;
+  glow?: boolean;
+  className?: string;
+}
+
+export const DashPngIcon: React.FC<DashPngIconProps> = ({
+  name,
+  alt,
+  glow = true,
+  className = 'w-11 h-11',
+}) => {
+  const [failed, setFailed] = useState(false);
+  const src = getCachedAssetSrc(DASH_PNG_ICONS[name]);
+
+  if (failed) {
+    return (
+      <span
+        className={`inline-flex items-center justify-center rounded-xl bg-gradient-to-br from-[#6D28D9] to-[#F5C94C] text-[#1E073B] font-display font-bold text-xs shadow-sm ${className}`}
+        aria-label={alt}
+      >
+        {alt.slice(0, 2).toUpperCase()}
+      </span>
+    );
+  }
+
+  return (
+    <img
+      src={src}
+      alt={alt}
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+      className={`object-contain select-none transition-transform duration-200 ${
+        glow
+          ? 'drop-shadow-[0_0_12px_rgba(253,230,138,0.62)]'
+          : 'drop-shadow-[0_3px_8px_rgba(12,3,28,0.75)]'
+      } ${className}`}
+    />
+  );
+};
+
+interface TeamPngIconProps {
+  name: TeamPngIconKey;
+  alt: string;
+  glow?: boolean;
+  className?: string;
+}
+
+export const TeamPngIcon: React.FC<TeamPngIconProps> = ({
+  name,
+  alt,
+  glow = true,
+  className = 'w-11 h-11',
+}) => {
+  const [failed, setFailed] = useState(false);
+  const src = getCachedAssetSrc(TEAM_PNG_ICONS[name]);
+
+  if (failed) {
+    return (
+      <span
+        className={`inline-flex items-center justify-center rounded-xl bg-gradient-to-br from-[#6D28D9] to-[#F5C94C] text-[#1E073B] font-display font-bold text-xs shadow-sm ${className}`}
+        aria-label={alt}
+      >
+        {alt.slice(0, 2).toUpperCase()}
+      </span>
+    );
+  }
+
+  return (
+    <img
+      src={src}
+      alt={alt}
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+      className={`object-contain select-none transition-transform duration-200 ${
+        glow
+          ? 'drop-shadow-[0_0_12px_rgba(253,230,138,0.62)]'
+          : 'drop-shadow-[0_3px_8px_rgba(12,3,28,0.75)]'
+      } ${className}`}
+    />
+  );
+};
+
+interface ProofsPngIconProps {
+  name: ProofsPngIconKey;
+  alt: string;
+  glow?: boolean;
+  className?: string;
+}
+
+export const ProofsPngIcon: React.FC<ProofsPngIconProps> = ({
+  name,
+  alt,
+  glow = true,
+  className = 'w-11 h-11',
+}) => {
+  const [failed, setFailed] = useState(false);
+  const src = getCachedAssetSrc(PROOFS_PNG_ICONS[name]);
+
+  if (failed) {
+    return (
+      <span
+        className={`inline-flex items-center justify-center rounded-xl bg-gradient-to-br from-[#6D28D9] to-[#F5C94C] text-[#1E073B] font-display font-bold text-xs shadow-sm ${className}`}
+        aria-label={alt}
+      >
+        {alt.slice(0, 2).toUpperCase()}
+      </span>
+    );
+  }
+
+  return (
+    <img
+      src={src}
+      alt={alt}
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+      className={`object-contain select-none transition-transform duration-200 ${
+        glow
+          ? 'drop-shadow-[0_0_12px_rgba(253,230,138,0.62)]'
+          : 'drop-shadow-[0_3px_8px_rgba(12,3,28,0.75)]'
+      } ${className}`}
+    />
+  );
+};
+
+interface MorePngIconProps {
+  name: MorePngIconKey;
+  alt: string;
+  glow?: boolean;
+  className?: string;
+}
+
+export const MorePngIcon: React.FC<MorePngIconProps> = ({
+  name,
+  alt,
+  glow = true,
+  className = 'w-11 h-11',
+}) => {
+  const [failed, setFailed] = useState(false);
+  const src = getCachedAssetSrc(MORE_PNG_ICONS[name]);
+
+  if (failed) {
+    return (
+      <span
+        className={`inline-flex items-center justify-center rounded-xl bg-gradient-to-br from-[#6D28D9] to-[#F5C94C] text-[#1E073B] font-display font-bold text-xs shadow-sm ${className}`}
+        aria-label={alt}
+      >
+        {alt.slice(0, 2).toUpperCase()}
+      </span>
+    );
+  }
+
+  return (
+    <img
+      src={src}
+      alt={alt}
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+      className={`object-contain select-none transition-transform duration-200 ${
+        glow
+          ? 'drop-shadow-[0_0_12px_rgba(253,230,138,0.62)]'
+          : 'drop-shadow-[0_3px_8px_rgba(12,3,28,0.75)]'
+      } ${className}`}
     />
   );
 };
@@ -139,7 +363,8 @@ export const RoyalSvg: React.FC<{
     | 'withdraw'
     | 'support'
     | 'chat'
-    | 'trophy';
+    | 'trophy'
+    | 'trash';
   className?: string;
 }> = ({ kind, className = 'w-4 h-4' }) => {
   switch (kind) {
@@ -426,5 +651,256 @@ export const RoyalSvg: React.FC<{
           />
         </svg>
       );
+    case 'trash':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+          <path
+            d="M4 7h16M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3m2 0l-1 13a2 2 0 0 1-2 1.8H10a2 2 0 0 1-2-1.8L7 7"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <path d="M10 11v6M14 11v6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+        </svg>
+      );
   }
 };
+
+interface PaymentMethodBrandIconProps {
+  methodName: string;
+  className?: string;
+  showBadgeBorder?: boolean;
+}
+
+export const PaymentMethodBrandIcon: React.FC<PaymentMethodBrandIconProps> = ({
+  methodName,
+  className = 'w-10 h-10',
+  showBadgeBorder = true,
+}) => {
+  const normalized = (methodName || '').toLowerCase().trim();
+
+  // 1. Easypaisa: Signature Emerald Green + White Modern Badge
+  if (normalized.includes('easypaisa') || normalized.includes('easy')) {
+    return (
+      <div
+        className={`relative shrink-0 rounded-2xl overflow-hidden flex items-center justify-center select-none shadow-md ${
+          showBadgeBorder ? 'border border-[#00E575]/40' : ''
+        } ${className}`}
+        style={{
+          background: 'linear-gradient(135deg, #00A859 0%, #007D43 55%, #004D28 100%)',
+          boxShadow: '0 4px 14px rgba(0, 168, 89, 0.45)',
+        }}
+        title="Easypaisa"
+      >
+        <svg viewBox="0 0 48 48" fill="none" className="w-4/5 h-4/5" aria-label="Easypaisa">
+          {/* Subtle background glow circle */}
+          <circle cx="24" cy="24" r="20" fill="white" fillOpacity="0.08" />
+          {/* Easypaisa Signature Modern Monogram / Shape */}
+          <path
+            d="M24 10C16.268 10 10 16.268 10 24C10 31.732 16.268 38 24 38C29.28 38 33.88 35.08 36.3 30.76"
+            stroke="white"
+            strokeWidth="4.5"
+            strokeLinecap="round"
+          />
+          <path
+            d="M18 24H36C36.8 24 37.5 23.4 37.3 22.6C36.2 18.2 32.5 15 28 15"
+            stroke="white"
+            strokeWidth="4"
+            strokeLinecap="round"
+          />
+          <circle cx="24" cy="24" r="3.2" fill="#FDE68A" />
+          <circle cx="36" cy="14" r="2.5" fill="#5CFFA9" />
+        </svg>
+        <span className="sr-only">Easypaisa</span>
+      </div>
+    );
+  }
+
+  // 2. JazzCash: Signature Red-Ruby Flame + Warm Gold Accent
+  if (normalized.includes('jazzcash') || normalized.includes('jazz')) {
+    return (
+      <div
+        className={`relative shrink-0 rounded-2xl overflow-hidden flex items-center justify-center select-none shadow-md ${
+          showBadgeBorder ? 'border border-[#FF4D5E]/40' : ''
+        } ${className}`}
+        style={{
+          background: 'linear-gradient(135deg, #FF1F3D 0%, #B8001F 60%, #5E000F 100%)',
+          boxShadow: '0 4px 14px rgba(222, 31, 39, 0.5)',
+        }}
+        title="JazzCash"
+      >
+        <svg viewBox="0 0 48 48" fill="none" className="w-4/5 h-4/5" aria-label="JazzCash">
+          {/* Warm Flame Glow */}
+          <circle cx="24" cy="24" r="18" fill="url(#jcFlameGlow)" fillOpacity="0.25" />
+          {/* Flame Stylized Curves */}
+          <path
+            d="M26 8C26 8 32 14 32 21C32 26 28.5 29 25 30C28 26 27 22 25 20C23 18 20 20 19 23C17.5 20 18.5 16 21 14C23 12 26 8 26 8Z"
+            fill="#FFD23F"
+          />
+          <path
+            d="M20 23C20 23 23 25 23 28C23 30 21.5 31.5 20 32C22 34 25 35 28 33C31 31 33 27 33 22C33 16 28 12 28 12C28 12 30 17 28 20C26.5 22.5 23 21 20 23Z"
+            fill="#FFAA00"
+          />
+          <text
+            x="24"
+            y="43"
+            textAnchor="middle"
+            fill="white"
+            fontSize="9"
+            fontWeight="900"
+            fontFamily="sans-serif"
+            letterSpacing="-0.5"
+          >
+            JC
+          </text>
+          <defs>
+            <radialGradient id="jcFlameGlow" cx="50%" cy="50%" r="50%">
+              <stop offset="0%" stopColor="#FFE066" />
+              <stop offset="100%" stopColor="#FF1F3D" stopOpacity="0" />
+            </radialGradient>
+          </defs>
+        </svg>
+        <span className="sr-only">JazzCash</span>
+      </div>
+    );
+  }
+
+  // 3. SadaPay: Signature Cyan + Coral Overlapping Discs
+  if (normalized.includes('sadapay') || normalized.includes('sada')) {
+    return (
+      <div
+        className={`relative shrink-0 rounded-2xl overflow-hidden flex items-center justify-center select-none shadow-md ${
+          showBadgeBorder ? 'border border-[#00D2B4]/40' : ''
+        } ${className}`}
+        style={{
+          background: 'linear-gradient(135deg, #141419 0%, #0D161C 100%)',
+          boxShadow: '0 4px 14px rgba(0, 210, 180, 0.35)',
+        }}
+        title="SadaPay"
+      >
+        <svg viewBox="0 0 48 48" fill="none" className="w-4/5 h-4/5" aria-label="SadaPay">
+          {/* Overlapping Cyan & Coral Circles */}
+          <circle cx="19" cy="24" r="11" fill="#00D2B4" fillOpacity="0.9" />
+          <circle cx="29" cy="24" r="11" fill="#FF6B6B" fillOpacity="0.9" style={{ mixBlendMode: 'screen' }} />
+          <path
+            d="M24 16.5C26.3 18.5 27.8 21.1 27.8 24C27.8 26.9 26.3 29.5 24 31.5C21.7 29.5 20.2 26.9 20.2 24C20.2 21.1 21.7 18.5 24 16.5Z"
+            fill="#FFFFFF"
+            fillOpacity="0.4"
+          />
+          <text
+            x="24"
+            y="43"
+            textAnchor="middle"
+            fill="#FDE68A"
+            fontSize="8"
+            fontWeight="800"
+            fontFamily="sans-serif"
+            letterSpacing="0.5"
+          >
+            SADA
+          </text>
+        </svg>
+        <span className="sr-only">SadaPay</span>
+      </div>
+    );
+  }
+
+  // 4. NayaPay: Signature Electric Orange + Arc Monogram
+  if (normalized.includes('nayapay') || normalized.includes('naya')) {
+    return (
+      <div
+        className={`relative shrink-0 rounded-2xl overflow-hidden flex items-center justify-center select-none shadow-md ${
+          showBadgeBorder ? 'border border-[#FF8C33]/45' : ''
+        } ${className}`}
+        style={{
+          background: 'linear-gradient(135deg, #FF6600 0%, #D84300 70%, #8A2500 100%)',
+          boxShadow: '0 4px 14px rgba(255, 102, 0, 0.45)',
+        }}
+        title="NayaPay"
+      >
+        <svg viewBox="0 0 48 48" fill="none" className="w-4/5 h-4/5" aria-label="NayaPay">
+          <circle cx="24" cy="24" r="19" stroke="white" strokeWidth="2.5" strokeDasharray="5 3" strokeOpacity="0.35" />
+          {/* Bold stylized N */}
+          <path
+            d="M17 33V15L31 33V15"
+            stroke="white"
+            strokeWidth="4.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <circle cx="31" cy="15" r="3" fill="#FFE57F" />
+        </svg>
+        <span className="sr-only">NayaPay</span>
+      </div>
+    );
+  }
+
+  // 5. Bank Account / Raast / Transfer: Deep Royal Navy + Gold Columns & Raast Orbit
+  return (
+    <div
+      className={`relative shrink-0 rounded-2xl overflow-hidden flex items-center justify-center select-none shadow-md ${
+        showBadgeBorder ? 'border border-[#FDE68A]/45' : ''
+      } ${className}`}
+      style={{
+        background: 'linear-gradient(135deg, #0A1C38 0%, #152E5A 60%, #071224 100%)',
+        boxShadow: '0 4px 14px rgba(253, 230, 138, 0.25)',
+      }}
+      title={methodName || 'Bank Transfer'}
+    >
+      <svg viewBox="0 0 48 48" fill="none" className="w-4/5 h-4/5" aria-label="Bank Transfer">
+        <path d="M24 8L8 16V19H40V16L24 8Z" fill="#FDE68A" />
+        <rect x="11" y="21" width="4" height="13" rx="1.5" fill="#FDE68A" fillOpacity="0.9" />
+        <rect x="19" y="21" width="4" height="13" rx="1.5" fill="#FDE68A" fillOpacity="0.9" />
+        <rect x="27" y="21" width="4" height="13" rx="1.5" fill="#FDE68A" fillOpacity="0.9" />
+        <rect x="35" y="21" width="4" height="13" rx="1.5" fill="#FDE68A" fillOpacity="0.9" />
+        <rect x="7" y="36" width="34" height="4" rx="1.5" fill="#FDE68A" />
+        <circle cx="24" cy="13" r="2" fill="#0A1C38" />
+      </svg>
+      <span className="sr-only">{methodName || 'Bank Transfer'}</span>
+    </div>
+  );
+};
+
+export const GiftRainOverlay: React.FC<{ enabled: boolean; percent: number }> = ({ enabled, percent }) => {
+  if (!enabled) return null;
+
+  const drops = Array.from({ length: 18 });
+
+  return (
+    <div className="fixed inset-0 pointer-events-none z-[9995] overflow-hidden">
+      {/* Top Banner Notice */}
+      <div className="absolute top-3 left-1/2 -translate-x-1/2 px-4 py-1.5 rounded-full bg-gradient-to-r from-amber-500 to-yellow-400 text-[#1E0B36] font-display font-black text-xs shadow-[0_0_20px_rgba(253,230,138,0.8)] animate-bounce flex items-center gap-2">
+        <span>🎁</span>
+        <span>SPECIAL FESTIVAL DISCOUNT: {percent}% OFF ALL PLANS!</span>
+        <span>🎉</span>
+      </div>
+
+      {drops.map((_, i) => {
+        const left = `${(i * 5.5) % 100}%`;
+        const duration = `${3 + (i % 4)}s`;
+        const delay = `${(i * 0.3) % 3}s`;
+        const size = i % 2 === 0 ? 'text-xl' : 'text-2xl';
+        const symbol = i % 3 === 0 ? '🎁' : i % 3 === 1 ? '⭐' : '💰';
+
+        return (
+          <div
+            key={i}
+            className={`absolute top-[-10%] ${size} animate-ping`}
+            style={{
+              left,
+              animationDuration: duration,
+              animationDelay: delay,
+              animationIterationCount: 'infinite',
+              animationName: 'bounce',
+            }}
+          >
+            {symbol}
+          </div>
+        );
+      })}
+    </div>
+  );
+};
+
+

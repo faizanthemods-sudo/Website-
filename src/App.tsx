@@ -7,13 +7,16 @@ import { DashboardHome } from './components/DashboardHome';
 import { MorePage } from './components/MorePage';
 import { PlansAndDeposit } from './components/PlansAndDeposit';
 import { ProofsPage } from './components/ProofsPage';
-import { AiIconImage, MalikaLogoImage } from './components/RoyalIcons';
+import { GiftRainOverlay } from './components/RoyalIcons';
+import { RoyalBottomNav, RoyalHeader } from './components/RoyalNavigation';
 import {
   ChatNotificationToast,
   LiveChatPage,
   SupportPage,
+  SupportTopModal,
 } from './components/SupportAndChat';
 import { TeamPage } from './components/TeamPage';
+import { ToastViewport } from './components/ToastPortal';
 import { WithdrawPage } from './components/WithdrawPage';
 import { warmAndCacheStaticAssets } from './lib/assetCache';
 import {
@@ -22,6 +25,7 @@ import {
   loadScreenPreferences,
   loadSession,
   processDuePlanIncomes,
+  processTeamLeaderTargets,
   purgeExpiredRelayMessages,
   saveDatabase,
   saveScreenPreferences,
@@ -34,7 +38,8 @@ export default function App() {
   const [db, setDb] = useState<AppDatabase>(() => {
     const initial = loadDatabase();
     const { db: withIncomes } = processDuePlanIncomes(initial);
-    const { db: cleaned } = purgeExpiredRelayMessages(withIncomes);
+    const { db: withTargets } = processTeamLeaderTargets(withIncomes);
+    const { db: cleaned } = purgeExpiredRelayMessages(withTargets);
     return cleaned;
   });
 
@@ -43,8 +48,19 @@ export default function App() {
     loadScreenPreferences()
   );
   const [activeTab, setActiveTab] = useState<AppTab>('home');
+  const [isSupportTopModalOpen, setIsSupportTopModalOpen] = useState(false);
   const [openPromoSignal, setOpenPromoSignal] = useState(0);
+  const [hideNavigationChrome, setHideNavigationChrome] = useState(false);
   const lastLocalMutationRef = useRef<number>(0);
+
+  const handleNavigate = useCallback((tab: AppTab) => {
+    if (tab === 'support') {
+      setIsSupportTopModalOpen(true);
+    } else {
+      setIsSupportTopModalOpen(false);
+    }
+    setActiveTab(tab);
+  }, []);
 
   const updateDb = useCallback((next: AppDatabase) => {
     lastLocalMutationRef.current = Date.now();
@@ -90,13 +106,14 @@ export default function App() {
     };
   }, []);
 
-  // Periodic background processor for 24-hour plan cycles & expired message cleanup
+  // Periodic background processor for 24-hour plan cycles, leader target verification & expired message cleanup
   useEffect(() => {
     const interval = window.setInterval(() => {
       setDb((prev) => {
         const incomeRes = processDuePlanIncomes(prev);
-        const purgeRes = purgeExpiredRelayMessages(incomeRes.db);
-        if (incomeRes.updated || purgeRes.purged) {
+        const targetRes = processTeamLeaderTargets(incomeRes.db);
+        const purgeRes = purgeExpiredRelayMessages(targetRes.db);
+        if (incomeRes.updated || targetRes.updated || purgeRes.purged) {
           lastLocalMutationRef.current = Date.now();
           saveDatabase(purgeRes.db, prev);
           return purgeRes.db;
@@ -159,6 +176,7 @@ export default function App() {
   if (!activeUser) {
     return (
       <MotionConfig reducedMotion="user">
+        <ToastViewport hasHeader={false} />
         <AuthScreen
           db={db}
           screenPrefs={screenPrefs}
@@ -168,42 +186,34 @@ export default function App() {
     );
   }
 
-  // Exact 5-Tab Bottom Navigation Order: Home -> Proofs -> Plans -> Team -> More (Support kept OUT!)
-  const bottomTabs: {
-    id: 'home' | 'proofs' | 'plans' | 'team' | 'more';
-    label: string;
-    icon: 'home' | 'proofs' | 'recharge' | 'team' | 'withdraw';
-  }[] = [
-    { id: 'home', label: 'Home', icon: 'home' },
-    { id: 'proofs', label: 'Proofs', icon: 'proofs' },
-    { id: 'plans', label: 'Plans', icon: 'recharge' },
-    { id: 'team', label: 'Team', icon: 'team' },
-    { id: 'more', label: 'More', icon: 'withdraw' },
-  ];
-
   return (
     <MotionConfig reducedMotion="user">
-      <div className="min-h-screen relative text-[#f8f5ff] pb-24 lg:pb-10">
+      <div className="min-h-screen relative isolate bg-[#1B0738] text-[#f8f5ff] pb-28 lg:pb-10">
         {/* Global Animated Gaming-Royal Backdrop visible on EVERY page */}
         <AnimatedRoyalBackdrop preferences={screenPrefs} />
+
+        {/* Portal Toast Viewport: Always rendered at z-[9999] on document.body, never behind header or bottom nav */}
+        <ToastViewport hasHeader={activeTab !== 'live_chat' && !hideNavigationChrome} />
+
+        {/* Top-Sliding Support Modal (Options open cleanly from TOP with 2 clear options) */}
+        <SupportTopModal
+          isOpen={isSupportTopModalOpen}
+          db={db}
+          currentUser={activeUser}
+          onClose={() => setIsSupportTopModalOpen(false)}
+          onOpenLiveChat={() => {
+            setIsSupportTopModalOpen(false);
+            setActiveTab('live_chat');
+          }}
+        />
 
         {/* Live Admin Reply Top Toast */}
         {activeTab !== 'admin' && (
           <ChatNotificationToast
             db={db}
             currentUser={activeUser}
-            isChatActive={activeTab === 'live_chat'}
+            isChatActive={false}
             onOpenLiveChat={() => setActiveTab('live_chat')}
-          />
-        )}
-
-        {/* Separate Full-Page Live Chat Mode */}
-        {activeTab === 'live_chat' && (
-          <LiveChatPage
-            db={db}
-            currentUser={activeUser}
-            onUpdateDb={updateDb}
-            onBackToSupport={() => setActiveTab('support')}
           />
         )}
 
@@ -222,179 +232,126 @@ export default function App() {
           </div>
         )}
 
-        {/* Translucent Royal Top Header Bar */}
-        <header className="sticky top-0 z-30 bg-[#1B0738]/75 backdrop-blur-xl border-b border-[#FDE68A]/30">
-          <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
-            <button
-              type="button"
-              onClick={() => setActiveTab('home')}
-              className="flex items-center gap-3 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <MalikaLogoImage className="w-10 h-10" />
-              <span className="font-display text-lg font-bold text-[#FDE68A] tracking-tight">
-                Malika Project
-              </span>
-            </button>
+        {/* 3. Live Chat must open as a full separate page */}
+        {activeTab === 'live_chat' ? (
+          <LiveChatPage
+            db={db}
+            currentUser={activeUser}
+            onUpdateDb={updateDb}
+            onBack={() => setActiveTab('home')}
+          />
+        ) : (
+          <>
+            <GiftRainOverlay
+              enabled={Boolean(db.settings.discountEnabled)}
+              percent={db.settings.discountPercent || 10}
+            />
 
-            <nav className="hidden lg:flex items-center gap-6 text-sm font-semibold text-purple-200">
-              {bottomTabs.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setActiveTab(item.id)}
-                  className={`whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                    activeTab === item.id
-                      ? 'text-[#FDE68A] underline underline-offset-8'
-                      : 'hover:text-white'
-                  }`}
+            {/* Redesigned Premium Glowing Top Header (Hidden in Admin or while Modal is open) */}
+            {!hideNavigationChrome && activeTab !== 'admin' && (
+              <RoyalHeader activeTab={activeTab} onSelectTab={handleNavigate} />
+            )}
+
+            {/* Animated Main Content */}
+            <main className={`mx-auto px-4 sm:px-6 relative z-10 ${activeTab === 'admin' ? 'max-w-full p-0 py-0' : 'max-w-6xl py-6'}`}>
+              <AnimatePresence mode="wait">
+                <motion.div
+                  key={activeTab}
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -6 }}
+                  transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
                 >
-                  {item.label}
-                </button>
-              ))}
-            </nav>
-
-            <div className="shrink-0 flex items-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => setActiveTab('plans')}
-                className="px-4 py-2 rounded-xl royal-btn-gold text-xs font-bold whitespace-nowrap cursor-pointer"
-              >
-                Recharge
-              </button>
-            </div>
-          </div>
-        </header>
-
-        {/* Animated Main Content */}
-        <main className="max-w-6xl mx-auto px-4 sm:px-6 py-6 relative z-10">
-          <AnimatePresence mode="wait">
-            <motion.div
-              key={activeTab}
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-            >
-              {activeTab === 'home' && (
-                <DashboardHome
-                  db={db}
-                  currentUser={activeUser}
-                  screenPrefs={screenPrefs}
-                  onUpdateDb={updateDb}
-                  onNavigate={setActiveTab}
-                  onOpenPromoFromHome={() => {
-                    setOpenPromoSignal((n) => n + 1);
-                    setActiveTab('more');
-                  }}
-                />
-              )}
-
-              {activeTab === 'proofs' && (
-                <ProofsPage
-                  db={db}
-                  currentUser={activeUser}
-                  screenPrefs={screenPrefs}
-                  onUpdateDb={updateDb}
-                />
-              )}
-
-              {activeTab === 'plans' && (
-                <PlansAndDeposit
-                  db={db}
-                  currentUser={activeUser}
-                  screenPrefs={screenPrefs}
-                  onUpdateDb={updateDb}
-                  onBackHome={() => setActiveTab('home')}
-                />
-              )}
-
-              {activeTab === 'team' && (
-                <TeamPage db={db} currentUser={activeUser} screenPrefs={screenPrefs} />
-              )}
-
-              {activeTab === 'withdraw' && (
-                <WithdrawPage
-                  db={db}
-                  currentUser={activeUser}
-                  screenPrefs={screenPrefs}
-                  onUpdateDb={updateDb}
-                  onNavigate={setActiveTab}
-                />
-              )}
-
-              {activeTab === 'more' && (
-                <MorePage
-                  db={db}
-                  currentUser={activeUser}
-                  screenPrefs={screenPrefs}
-                  onUpdateScreenPrefs={handleUpdateScreenPrefs}
-                  onUpdateDb={updateDb}
-                  onNavigate={setActiveTab}
-                  onOpenSupport={() => setActiveTab('support')}
-                  onLogout={handleLogout}
-                  openPromoSignal={openPromoSignal}
-                />
-              )}
-
-              {activeTab === 'support' && (
-                <SupportPage
-                  db={db}
-                  currentUser={activeUser}
-                  screenPrefs={screenPrefs}
-                  onNavigate={setActiveTab}
-                />
-              )}
-
-              {activeTab === 'admin' && authUser?.role === 'admin' && (
-                <AdminPanel
-                  db={db}
-                  adminUser={authUser}
-                  onUpdateDb={updateDb}
-                  onImpersonateUser={handleImpersonate}
-                  onExitAdmin={() => setActiveTab('home')}
-                />
-              )}
-            </motion.div>
-          </AnimatePresence>
-        </main>
-
-        {/* Fixed 5-Tab Bottom Navigation Bar: Home -> Proofs -> Plans -> Team -> More (Support excluded) */}
-        {activeTab !== 'live_chat' && (
-          <nav
-            aria-label="Primary Mobile Navigation"
-            className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#1B0738]/88 backdrop-blur-xl border-t border-[#FDE68A]/35 pb-safe"
-          >
-            <div className="grid grid-cols-5 items-center h-16 max-w-xl mx-auto">
-              {bottomTabs.map((tab) => {
-                const isActive = activeTab === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setActiveTab(tab.id)}
-                    className="flex flex-col items-center justify-center min-h-[44px] gap-1 cursor-pointer"
-                  >
-                    <AiIconImage
-                      name={tab.icon}
-                      alt={tab.label}
-                      className={`w-7 h-7 rounded-lg transition-transform ${
-                        isActive
-                          ? 'scale-110 ring-2 ring-[#FDE68A] shadow-md shadow-amber-400/25'
-                          : 'opacity-80'
-                      }`}
+                  {activeTab === 'home' && (
+                    <DashboardHome
+                      db={db}
+                      currentUser={activeUser}
+                      screenPrefs={screenPrefs}
+                      onUpdateDb={updateDb}
+                      onNavigate={handleNavigate}
+                      onOpenPromoFromHome={() => {
+                        setOpenPromoSignal((n) => n + 1);
+                        setActiveTab('more');
+                      }}
                     />
-                    <span
-                      className={`text-[10px] font-semibold tracking-tight whitespace-nowrap ${
-                        isActive ? 'text-[#FDE68A]' : 'text-purple-200/85'
-                      }`}
-                    >
-                      {tab.label}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </nav>
+                  )}
+
+                  {activeTab === 'proofs' && (
+                    <ProofsPage
+                      db={db}
+                      currentUser={activeUser}
+                      screenPrefs={screenPrefs}
+                      onUpdateDb={updateDb}
+                      onModalOpenChange={setHideNavigationChrome}
+                    />
+                  )}
+
+                  {activeTab === 'plans' && (
+                    <PlansAndDeposit
+                      db={db}
+                      currentUser={activeUser}
+                      screenPrefs={screenPrefs}
+                      onUpdateDb={updateDb}
+                      onBackHome={() => setActiveTab('home')}
+                      onModalOpenChange={setHideNavigationChrome}
+                    />
+                  )}
+
+                  {activeTab === 'team' && (
+                    <TeamPage db={db} currentUser={activeUser} screenPrefs={screenPrefs} />
+                  )}
+
+                  {activeTab === 'withdraw' && (
+                    <WithdrawPage
+                      db={db}
+                      currentUser={activeUser}
+                      screenPrefs={screenPrefs}
+                      onUpdateDb={updateDb}
+                      onNavigate={handleNavigate}
+                    />
+                  )}
+
+                  {activeTab === 'more' && (
+                    <MorePage
+                      db={db}
+                      currentUser={activeUser}
+                      screenPrefs={screenPrefs}
+                      onUpdateScreenPrefs={handleUpdateScreenPrefs}
+                      onUpdateDb={updateDb}
+                      onNavigate={handleNavigate}
+                      onOpenSupport={() => setIsSupportTopModalOpen(true)}
+                      onLogout={handleLogout}
+                      openPromoSignal={openPromoSignal}
+                    />
+                  )}
+
+                  {activeTab === 'support' && (
+                    <SupportPage
+                      db={db}
+                      currentUser={activeUser}
+                      screenPrefs={screenPrefs}
+                      onNavigate={handleNavigate}
+                    />
+                  )}
+
+                  {activeTab === 'admin' && authUser?.role === 'admin' && (
+                    <AdminPanel
+                      db={db}
+                      adminUser={authUser}
+                      onUpdateDb={updateDb}
+                      onImpersonateUser={handleImpersonate}
+                      onExitAdmin={() => setActiveTab('home')}
+                    />
+                  )}
+                </motion.div>
+              </AnimatePresence>
+            </main>
+
+            {/* Redesigned Shiny Gaming-Style 5-Tab Bottom Navigation (Hidden in Admin or Modal) */}
+            {!hideNavigationChrome && activeTab !== 'admin' && (
+              <RoyalBottomNav activeTab={activeTab} onSelectTab={handleNavigate} />
+            )}
+          </>
         )}
       </div>
     </MotionConfig>

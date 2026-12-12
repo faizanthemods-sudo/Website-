@@ -19,7 +19,7 @@ export const AnimatedRoyalBackdrop: React.FC<AnimatedRoyalBackdropProps> = ({
   return (
     <div
       aria-hidden="true"
-      className="fixed inset-0 -z-10 overflow-hidden pointer-events-none select-none"
+      className="fixed inset-0 z-0 overflow-hidden pointer-events-none select-none"
     >
       {/* Unified Deep Amethyst & Royal Purple Silk Canvas (Avoids Heavy Flat Black) */}
       <div className="absolute inset-0 bg-gradient-to-br from-[#1B0738] via-[#341068] to-[#23094A]" />

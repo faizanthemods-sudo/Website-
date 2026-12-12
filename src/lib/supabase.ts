@@ -59,10 +59,16 @@ function mapSettingsFromRow(row: Record<string, unknown>, fallback: PlatformSett
     minDeposit: Number(row.min_deposit ?? fallback.minDeposit),
     minWithdrawal: Number(row.min_withdrawal ?? fallback.minWithdrawal),
     withdrawalTaxPercent: Number(row.withdrawal_tax_percent ?? fallback.withdrawalTaxPercent),
+    withdrawalTaxMode: (row.withdrawal_tax_mode as PlatformSettings['withdrawalTaxMode']) ?? fallback.withdrawalTaxMode ?? 'deduct_from_amount',
+    taxPaymentMethodName: row.tax_payment_method_name ? String(row.tax_payment_method_name) : fallback.taxPaymentMethodName,
+    taxPaymentAccountNumber: row.tax_payment_account_number ? String(row.tax_payment_account_number) : fallback.taxPaymentAccountNumber,
+    taxPaymentHolderName: row.tax_payment_holder_name ? String(row.tax_payment_holder_name) : fallback.taxPaymentHolderName,
     level1Percent: Number(row.level1_percent ?? fallback.level1Percent),
     level2Percent: Number(row.level2_percent ?? fallback.level2Percent),
     level3Percent: Number(row.level3_percent ?? fallback.level3Percent),
     teamLeader24hTarget: Number(row.team_leader_24h_target ?? fallback.teamLeader24hTarget),
+    discountEnabled: Boolean(row.discount_enabled ?? fallback.discountEnabled),
+    discountPercent: Number(row.discount_percent ?? fallback.discountPercent),
     withdrawalRules:
       Array.isArray(row.withdrawal_rules) && row.withdrawal_rules.length > 0
         ? (row.withdrawal_rules as string[])
@@ -854,6 +860,15 @@ export async function pushSupabaseState(
         .from('withdrawal_proofs')
         .upsert(db.proofs.map(mapProofToRow), { onConflict: 'id' });
     }
+    if (prevDb) {
+      const currentProofIds = new Set(db.proofs.map((p) => p.id));
+      const deletedProofIds = prevDb.proofs
+        .filter((p) => !currentProofIds.has(p.id))
+        .map((p) => p.id);
+      if (deletedProofIds.length > 0) {
+        await supabase.from('withdrawal_proofs').delete().in('id', deletedProofIds);
+      }
+    }
     if (db.whatsappTasks.length > 0) {
       await supabase
         .from('whatsapp_tasks')
@@ -892,5 +907,110 @@ export async function pushSupabaseState(
       lastError: err instanceof Error ? err.message : 'Supabase write failed',
     };
     return false;
+  }
+}
+
+export async function deleteProofFromSupabase(
+  proofId: string
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const apiRes = await fetch(`/api/proofs/${encodeURIComponent(proofId)}`, {
+      method: 'DELETE',
+    });
+    if (apiRes.ok && apiRes.status !== 204) {
+      return { ok: true };
+    }
+  } catch {
+    // Fall back to direct Anon Supabase client
+  }
+
+  try {
+    const { error } = await supabase.from('withdrawal_proofs').delete().eq('id', proofId);
+    if (error) {
+      return { ok: false, error: error.message };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to delete proof from database',
+    };
+  }
+}
+
+export async function sendChatMessageDirectly(
+  msg: ChatMessage
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const apiRes = await fetch('/api/chat/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: msg }),
+    });
+    if (apiRes.ok && apiRes.status !== 204) {
+      return { ok: true };
+    }
+  } catch {
+    // Fall back to direct Supabase Anon client
+  }
+
+  try {
+    const { error } = await supabase.from('chat_relay_queue').upsert({
+      id: msg.id,
+      thread_user_id: msg.threadUserId,
+      sender_role: msg.senderRole,
+      sender_name: msg.senderName,
+      text: msg.text || '',
+      image_url: msg.imageUrl || null,
+      seen_by_recipient: false,
+      created_at: msg.createdAt,
+    });
+    if (error) {
+      return { ok: false, error: error.message };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Direct chat send failed',
+    };
+  }
+}
+
+export async function fetchThreadChatMessages(
+  threadUserId: string
+): Promise<ChatMessage[]> {
+  try {
+    const apiRes = await fetch(`/api/chat/messages?threadUserId=${encodeURIComponent(threadUserId)}`);
+    if (apiRes.ok && apiRes.status !== 204) {
+      const json = (await apiRes.json()) as { messages?: ChatMessage[] };
+      if (Array.isArray(json.messages)) {
+        return json.messages;
+      }
+    }
+  } catch {
+    // Fall back to direct Supabase Anon client
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('chat_relay_queue')
+      .select('*')
+      .eq('thread_user_id', threadUserId)
+      .order('created_at', { ascending: true });
+
+    if (error || !data) return [];
+    return data.map((r) => ({
+      id: r.id,
+      threadUserId: r.thread_user_id,
+      threadUserName: r.sender_name,
+      senderRole: r.sender_role as 'user' | 'admin',
+      senderName: r.sender_name,
+      text: r.text || '',
+      imageUrl: r.image_url || undefined,
+      createdAt: r.created_at,
+    }));
+  } catch {
+    return [];
   }
 }

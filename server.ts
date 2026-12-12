@@ -464,6 +464,16 @@ async function startServer() {
         );
       }
 
+      if (prevDb?.proofs && Array.isArray(db.proofs)) {
+        const curIds = new Set(db.proofs.map((p: { id: string }) => p.id));
+        const delIds = prevDb.proofs
+          .filter((p: { id: string }) => !curIds.has(p.id))
+          .map((p: { id: string }) => p.id);
+        if (delIds.length > 0) {
+          await supabaseAdmin.from('withdrawal_proofs').delete().in('id', delIds);
+        }
+      }
+
       if (Array.isArray(db.whatsappTasks) && db.whatsappTasks.length > 0) {
         await supabaseAdmin.from('whatsapp_tasks').upsert(
           db.whatsappTasks.map((t: Record<string, unknown>) => ({
@@ -657,6 +667,108 @@ async function startServer() {
       });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Login failed' });
+    }
+  });
+
+  app.delete('/api/proofs/:id', async (req, res) => {
+    if (!supabaseAdmin) {
+      res.status(204).end();
+      return;
+    }
+    const proofId = String(req.params.id || '').trim();
+    if (!proofId) {
+      res.status(400).json({ error: 'Proof ID is required.' });
+      return;
+    }
+
+    try {
+      const { error } = await supabaseAdmin.from('withdrawal_proofs').delete().eq('id', proofId);
+      if (error) {
+        res.status(500).json({ error: error.message });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to delete withdrawal proof',
+      });
+    }
+  });
+
+  app.post('/api/chat/send', async (req, res) => {
+    if (!supabaseAdmin) {
+      res.status(204).end();
+      return;
+    }
+    const { message } = req.body || {};
+    if (!message || !message.id || !message.threadUserId || !message.senderRole) {
+      res.status(400).json({ error: 'Invalid chat message payload' });
+      return;
+    }
+
+    try {
+      const { error } = await supabaseAdmin.from('chat_relay_queue').upsert({
+        id: message.id,
+        thread_user_id: message.threadUserId,
+        sender_role: message.senderRole,
+        sender_name: message.senderName || 'User',
+        text: message.text || '',
+        image_url: message.imageUrl || null,
+        seen_by_recipient: false,
+        created_at: message.createdAt || new Date().toISOString(),
+      });
+
+      if (error) {
+        res.status(500).json({ error: error.message });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to save chat message',
+      });
+    }
+  });
+
+  app.get('/api/chat/messages', async (req, res) => {
+    if (!supabaseAdmin) {
+      res.status(204).end();
+      return;
+    }
+    const threadUserId = String(req.query.threadUserId || '').trim();
+    if (!threadUserId) {
+      res.status(400).json({ error: 'threadUserId query param is required' });
+      return;
+    }
+
+    try {
+      const { data, error } = await supabaseAdmin
+        .from('chat_relay_queue')
+        .select('*')
+        .eq('thread_user_id', threadUserId)
+        .order('created_at', { ascending: true });
+
+      if (error) {
+        res.status(500).json({ error: error.message });
+        return;
+      }
+
+      res.json({
+        messages: (data || []).map((r) => ({
+          id: r.id,
+          threadUserId: r.thread_user_id,
+          threadUserName: r.sender_name,
+          senderRole: r.sender_role,
+          senderName: r.sender_name,
+          text: r.text || '',
+          imageUrl: r.image_url || undefined,
+          createdAt: r.created_at,
+        })),
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to fetch thread messages',
+      });
     }
   });
 
