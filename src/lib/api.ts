@@ -439,6 +439,45 @@ export async function fetchThreadChatMessages(threadUserId: string): Promise<Cha
   }
 }
 
+export async function uploadImageViaServer(
+  file: File,
+  category = 'general'
+): Promise<{ url: string; viaImgBB: boolean; notConfigured?: boolean }> {
+  const formData = new FormData();
+  formData.append('image', file);
+  formData.append('category', category);
+
+  const res = await apiFetch('/upload', {
+    method: 'POST',
+    body: formData,
+  });
+
+  if (res.status === 503) {
+    const errBody = await res.json().catch(() => ({}));
+    return {
+      url: '',
+      viaImgBB: false,
+      notConfigured: true,
+      ...(errBody ? {} : {}),
+    };
+  }
+
+  const json = (await res.json().catch(() => ({}))) as {
+    url?: string;
+    viaImgBB?: boolean;
+    error?: string;
+  };
+
+  if (!res.ok || !json.url) {
+    throw new Error(json.error || 'Image upload failed.');
+  }
+
+  return {
+    url: json.url,
+    viaImgBB: Boolean(json.viaImgBB),
+  };
+}
+
 export async function markThreadChatReadApi(threadUserId?: string): Promise<void> {
   try {
     await apiFetch('/chat/read', {
@@ -478,41 +517,52 @@ export async function moderateAdminUserApi(
   }
 }
 
-export async function uploadImageViaServer(
-  file: File,
-  category = 'general'
-): Promise<{ url: string; viaImgBB: boolean; notConfigured?: boolean }> {
-  const formData = new FormData();
-  formData.append('image', file);
-  formData.append('category', category);
-
-  const res = await apiFetch('/upload', {
-    method: 'POST',
-    body: formData,
-  });
-
-  if (res.status === 503) {
-    const errBody = await res.json().catch(() => ({}));
+export async function changePasswordApi(params: {
+  currentPassword: string;
+  newPassword: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await apiFetch('/auth/change-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+    if (!res.ok) {
+      return { ok: false, error: json.error || 'Failed to change password.' };
+    }
+    return { ok: true };
+  } catch (err) {
     return {
-      url: '',
-      viaImgBB: false,
-      notConfigured: true,
-      ...(errBody ? {} : {}),
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to change password.',
     };
   }
+}
 
-  const json = (await res.json().catch(() => ({}))) as {
-    url?: string;
-    viaImgBB?: boolean;
-    error?: string;
-  };
-
-  if (!res.ok || !json.url) {
-    throw new Error(json.error || 'Image upload failed.');
+export async function changeUserRoleApi(
+  userId: string,
+  role: 'user' | 'admin'
+): Promise<{ ok: boolean; user?: User; error?: string }> {
+  try {
+    const res = await apiFetch(`/admin/users/${encodeURIComponent(userId)}/role`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role }),
+    });
+    const json = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      user?: User;
+      error?: string;
+    };
+    if (!res.ok) {
+      return { ok: false, error: json.error || 'Failed to update user role.' };
+    }
+    return { ok: true, user: json.user };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to update user role.',
+    };
   }
-
-  return {
-    url: json.url,
-    viaImgBB: Boolean(json.viaImgBB),
-  };
 }

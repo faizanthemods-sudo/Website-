@@ -384,3 +384,94 @@ export async function logoutUser(req: Request, res: Response): Promise<void> {
   clearAuthCookie(req, res);
   res.json({ ok: true });
 }
+
+export async function changePassword(req: AuthenticatedRequest, res: Response): Promise<void> {
+  if (!req.authUser) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+  const currentPassword = String(req.body?.currentPassword || '');
+  const newPassword = String(req.body?.newPassword || '');
+
+  if (!currentPassword || !newPassword) {
+    res.status(400).json({ error: 'Current password and new password are required.' });
+    return;
+  }
+  if (newPassword.length < 6 || newPassword.length > 128) {
+    res.status(400).json({ error: 'New password must be at least 6 characters.' });
+    return;
+  }
+
+  try {
+    await ensureSchema();
+    const [rows] = await getDbPool().query<RowDataPacket[]>(
+      'SELECT password_hash FROM users WHERE id = ? LIMIT 1',
+      [req.authUser.id]
+    );
+    if (!rows.length) {
+      res.status(404).json({ error: 'User account not found.' });
+      return;
+    }
+
+    const valid = await verifyPasswordWithLegacyUpgrade(
+      currentPassword,
+      String(rows[0].password_hash || ''),
+      req.authUser.id
+    );
+    if (!valid) {
+      res.status(401).json({ error: 'Current password is incorrect.' });
+      return;
+    }
+
+    const newHash = await bcrypt.hash(newPassword, 10);
+    await getDbPool().query('UPDATE users SET password_hash = ? WHERE id = ?', [
+      newHash,
+      req.authUser.id,
+    ]);
+
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to change password.',
+    });
+  }
+}
+
+export async function changeUserRole(req: AuthenticatedRequest, res: Response): Promise<void> {
+  if (!req.authUser || req.authUser.role !== 'admin') {
+    res.status(403).json({ error: 'Admin access required.' });
+    return;
+  }
+  const userId = String(req.params.id || '').trim();
+  const role = String(req.body?.role || '').trim() === 'admin' ? 'admin' : 'user';
+
+  if (!userId) {
+    res.status(400).json({ error: 'User ID is required.' });
+    return;
+  }
+  if (userId === req.authUser.id && role !== 'admin') {
+    res.status(400).json({ error: 'You cannot remove your own admin role.' });
+    return;
+  }
+
+  try {
+    await ensureSchema();
+    await getDbPool().query('UPDATE users SET role = ? WHERE id = ?', [role, userId]);
+    const [updatedRows] = await getDbPool().query<RowDataPacket[]>(
+      `SELECT u.*, p.whatsapp_reward_status, p.whatsapp_screenshot_url,
+              p.bound_method_name, p.bound_account_number, p.bound_holder_name
+       FROM users u
+       LEFT JOIN profiles p ON p.user_id = u.id
+       WHERE u.id = ?
+       LIMIT 1`,
+      [userId]
+    );
+    res.json({ ok: true, user: mapUserRow(updatedRows[0]) });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to update user role.',
+    });
+  }
+}
+
+

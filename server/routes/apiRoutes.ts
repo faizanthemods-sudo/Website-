@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import {
   bootstrapAdmin,
+  changePassword,
+  changeUserRole,
   getAdminBootstrapStatus,
   getCurrentUser,
   loginUser,
@@ -61,6 +63,7 @@ router.post('/auth/register', registerUser);
 router.post('/auth/login', loginUser);
 router.get('/auth/me', requireAuth, getCurrentUser);
 router.post('/auth/logout', logoutUser);
+router.post('/auth/change-password', requireAuth, changePassword);
 
 // Synchronized Scoped State
 router.get('/state', requireAuth, getAppState);
@@ -114,6 +117,7 @@ router.delete('/promos/:id', requireAuth, requireAdmin, deletePromo);
 // Admin User Management & Settings
 router.get('/admin/users', requireAuth, requireAdmin, listAdminUsers);
 router.patch('/admin/users/:id', requireAuth, requireAdmin, updateAdminUser);
+router.patch('/admin/users/:id/role', requireAuth, requireAdmin, changeUserRole);
 router.patch('/admin/users/:id/moderation', requireAuth, requireAdmin, moderateAdminUser);
 router.get('/admin/settings', requireAuth, requireAdmin, getAdminSettings);
 router.put('/admin/settings', requireAuth, requireAdmin, updateAdminSettings);
