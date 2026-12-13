@@ -9,9 +9,15 @@ import {
   activateUserPlan,
   consumeRelayMessagesForAdmin,
   generateId,
+  getAdminNotifiedMessageIds,
+  getAdminReadMessageIds,
+  getAdminThreadReadMap,
   getTeamDownline,
   getUnreadCountForAdmin,
+  getUnreadMessagesForAdmin,
   loadAdminChatArchive,
+  markAdminMessagesNotified,
+  markAdminThreadRead,
   normalizePhone,
   saveAdminChatArchive,
 } from '../lib/store';
@@ -19,6 +25,8 @@ import {
   deleteProofFromApi,
   fetchThreadChatMessages,
   getBackendDiagnostics,
+  markThreadChatReadApi,
+  moderateAdminUserApi,
   sendChatMessageDirectly,
 } from '../lib/api';
 import type {
@@ -181,7 +189,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   );
   const [chatInput, setChatInput] = useState('');
   const [uploadingChatImg, setUploadingChatImg] = useState(false);
-  const lastAdminNotifiedIdsRef = useRef<Set<string>>(new Set());
+  const [moderatingUserId, setModeratingUserId] = useState<string | null>(null);
+  const lastAdminReadSyncKeyRef = useRef<string>('');
   const adminChatScrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -199,14 +208,34 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const promoCodes = db.promoCodes || [];
 
   useEffect(() => {
-    const incoming = db.chatRelayQueue.filter((m) => m.senderRole === 'user');
+    const incoming = getUnreadMessagesForAdmin(db);
     if (incoming.length === 0) return;
-    const latest = incoming[incoming.length - 1];
-    if (
-      !(section === 'chat' && selectedChatUserId === latest.threadUserId) &&
-      !lastAdminNotifiedIdsRef.current.has(latest.id)
-    ) {
-      lastAdminNotifiedIdsRef.current.add(latest.id);
+
+    // If Admin currently has this thread open, mark it read immediately instead of showing a toast
+    if (section === 'chat' && selectedChatUserId) {
+      const openThreadMsgs = incoming.filter((m) => m.threadUserId === selectedChatUserId);
+      if (openThreadMsgs.length > 0) {
+        const latestMs = openThreadMsgs.reduce(
+          (max, m) => Math.max(max, new Date(m.createdAt).getTime() || 0),
+          Date.now()
+        );
+        markAdminThreadRead(
+          selectedChatUserId,
+          latestMs,
+          openThreadMsgs.map((m) => m.id)
+        );
+      }
+    }
+
+    const alreadyNotified = getAdminNotifiedMessageIds();
+    const toNotify = incoming.filter(
+      (m) =>
+        !(section === 'chat' && selectedChatUserId === m.threadUserId) &&
+        !alreadyNotified.has(m.id)
+    );
+    if (toNotify.length > 0) {
+      markAdminMessagesNotified(toNotify.map((m) => m.id));
+      const latest = toNotify[toNotify.length - 1];
       showToast({
         type: 'chat',
         title: `${latest.senderName} · Live Chat Message`,
@@ -219,19 +248,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         durationMs: 5500,
       });
     }
-  }, [db.chatRelayQueue, section, selectedChatUserId]);
+  }, [db, section, selectedChatUserId]);
 
   useEffect(() => {
     if (section !== 'chat' || !selectedChatUserId) return;
-    const { db: nextDb, archiveMap, newlyReceived } = consumeRelayMessagesForAdmin(
-      db,
-      selectedChatUserId
-    );
+    const { archiveMap } = consumeRelayMessagesForAdmin(db, selectedChatUserId);
     setAdminArchiveMap(archiveMap);
-    if (newlyReceived.length > 0 || nextDb !== db) {
-      onUpdateDb(nextDb);
+    const threadMsgs = archiveMap[selectedChatUserId] || [];
+    const userMsgIds = threadMsgs.filter((m) => m.senderRole === 'user').map((m) => m.id);
+    const hasServerUnread = threadMsgs.some((m) => m.senderRole === 'user' && !m.seenByRecipient);
+    const syncKey = `${selectedChatUserId}:${userMsgIds.length}:${userMsgIds[userMsgIds.length - 1] || ''}`;
+    if ((hasServerUnread || lastAdminReadSyncKeyRef.current === '') && lastAdminReadSyncKeyRef.current !== syncKey) {
+      lastAdminReadSyncKeyRef.current = syncKey;
+      void markThreadChatReadApi(selectedChatUserId);
     }
-  }, [section, selectedChatUserId, db, onUpdateDb]);
+  }, [section, selectedChatUserId, db]);
 
   useEffect(() => {
     if (section !== 'chat' || !selectedChatUserId) return;
@@ -243,6 +274,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       const existing = currentMap[selectedChatUserId] || [];
       const existingIds = new Set(existing.map((m) => m.id));
       const missing = remoteMsgs.filter((m) => !existingIds.has(m.id));
+      const userMsgIds = remoteMsgs.filter((m) => m.senderRole === 'user').map((m) => m.id);
       if (missing.length > 0) {
         const merged = [...existing, ...missing].sort(
           (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
@@ -250,6 +282,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         currentMap[selectedChatUserId] = merged;
         saveAdminChatArchive(currentMap);
         setAdminArchiveMap(currentMap);
+        const latestMs = merged.reduce(
+          (max, m) => Math.max(max, new Date(m.createdAt).getTime() || 0),
+          Date.now()
+        );
+        markAdminThreadRead(selectedChatUserId, latestMs, userMsgIds);
+        void markThreadChatReadApi(selectedChatUserId);
+      } else if (remoteMsgs.some((m) => m.senderRole === 'user' && !m.seenByRecipient)) {
+        const latestMs = remoteMsgs.reduce(
+          (max, m) => Math.max(max, new Date(m.createdAt).getTime() || 0),
+          Date.now()
+        );
+        markAdminThreadRead(selectedChatUserId, latestMs, userMsgIds);
+        void markThreadChatReadApi(selectedChatUserId);
       }
     };
     void loadRemoteThread();
@@ -792,6 +837,47 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
+  const handleToggleUserModeration = async (
+    target: User,
+    field: 'isAccountBlocked' | 'isChatBlocked'
+  ) => {
+    if (target.role === 'admin') return;
+    const nextValue = !Boolean(target[field]);
+    setModeratingUserId(target.id);
+    try {
+      const payload =
+        field === 'isAccountBlocked'
+          ? { isAccountBlocked: nextValue }
+          : { isChatBlocked: nextValue };
+      const res = await moderateAdminUserApi(target.id, payload);
+      if (!res.ok) {
+        showToast({
+          type: 'error',
+          title: 'Update Failed',
+          message: res.error || 'Could not update user block status.',
+        });
+        return;
+      }
+      onUpdateDb({
+        ...db,
+        users: db.users.map((item) =>
+          item.id === target.id ? { ...item, [field]: nextValue } : item
+        ),
+      });
+      const label =
+        field === 'isAccountBlocked'
+          ? nextValue
+            ? `${target.name}'s account has been blocked & logged out.`
+            : `${target.name}'s account has been unblocked.`
+          : nextValue
+          ? `${target.name}'s live chat has been blocked.`
+          : `${target.name}'s live chat has been unblocked.`;
+      flashNotice(label);
+    } finally {
+      setModeratingUserId(null);
+    }
+  };
+
   const nonAdminUsers = useMemo(
     () => db.users.filter((u) => u.role !== 'admin'),
     [db.users]
@@ -865,6 +951,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       });
     }
 
+    const readMap = getAdminThreadReadMap();
+    const readIds = getAdminReadMessageIds();
     const items = Array.from(threadIds)
       .map((uid) => {
         const userObj = userMap.get(uid);
@@ -876,7 +964,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         const messages = Array.from(mergedMap.values()).sort(
           (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
         );
-        const unreadCount = queued.filter((m) => m.senderRole === 'user').length;
+        const lastRead = readMap[uid] || 0;
+        const unreadCount = messages.filter(
+          (m) =>
+            m.senderRole === 'user' &&
+            !m.seenByRecipient &&
+            !readIds.has(m.id) &&
+            new Date(m.createdAt).getTime() > lastRead
+        ).length;
         const lastMsg = messages[messages.length - 1] || null;
         const lastMsgTime = lastMsg ? new Date(lastMsg.createdAt).getTime() : 0;
 
@@ -2692,131 +2787,192 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     : 'No registered users found yet.'}
                 </p>
               ) : (
-                <div className="overflow-x-auto rounded-xl border border-[#FDE68A]/25 bg-[#16042E]/90">
-                  <table className="w-full min-w-[920px] text-left border-collapse">
-                    <thead>
-                      <tr className="border-b border-[#FDE68A]/20 bg-[#230847]/90 text-[11px] uppercase tracking-wide text-[#FDE68A]/90">
-                        <th className="py-2.5 px-3 font-bold w-10">#</th>
-                        <th className="py-2.5 px-3 font-bold">User</th>
-                        <th className="py-2.5 px-3 font-bold">Phone</th>
-                        <th className="py-2.5 px-3 font-bold">Code</th>
-                        <th className="py-2.5 px-3 font-bold">Balance</th>
-                        <th className="py-2.5 px-3 font-bold">Team (L1/L2/L3)</th>
-                        <th className="py-2.5 px-3 font-bold text-right">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#FDE68A]/10 text-xs">
-                      {paginatedUsers.map((u, idx) => {
-                        const rowNum = (safeUsersPage - 1) * USERS_PER_PAGE + idx + 1;
-                        const team = getTeamDownline(db, u);
-                        return (
-                          <tr
-                            key={u.id}
-                            className="hover:bg-white/5 transition-colors whitespace-nowrap"
-                          >
-                            <td className="py-2.5 px-3 font-mono text-purple-300/80 tabular-nums">
-                              {rowNum}
-                            </td>
-                            <td className="py-2.5 px-3">
-                              <div className="flex items-center gap-1.5">
-                                <span className="font-bold text-white max-w-[140px] truncate">
-                                  {u.name}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                  {paginatedUsers.map((u, idx) => {
+                    const rowNum = (safeUsersPage - 1) * USERS_PER_PAGE + idx + 1;
+                    const team = getTeamDownline(db, u);
+                    const isModBusy = moderatingUserId === u.id;
+                    return (
+                      <div
+                        key={u.id}
+                        className={`rounded-2xl border p-4 space-y-3 transition-colors ${
+                          u.isAccountBlocked
+                            ? 'bg-[#2A071B]/90 border-rose-400/50'
+                            : 'bg-[#170430]/95 border-[#FDE68A]/25 hover:border-[#FDE68A]/50'
+                        }`}
+                      >
+                        {/* Card Top Identity Row */}
+                        <div className="flex items-start justify-between gap-2.5">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-[#6D28D9] to-[#3B0764] border border-[#FDE68A]/50 flex items-center justify-center font-display font-bold text-sm text-[#FDE68A] shrink-0">
+                              {u.name.slice(0, 2).toUpperCase()}
+                            </div>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="text-[11px] font-mono text-purple-300/80 tabular-nums">
+                                  #{rowNum}
                                 </span>
-                                {u.isTeamLeader && (
-                                  <span className="px-1.5 py-0.5 rounded bg-amber-400/20 border border-amber-300/40 text-[9.5px] font-bold text-[#FDE68A]">
-                                    Leader
-                                  </span>
-                                )}
+                                <h3 className="font-display font-bold text-sm text-white truncate">
+                                  {u.name}
+                                </h3>
                               </div>
-                            </td>
-                            <td className="py-2.5 px-3 font-mono text-purple-100 tabular-nums">
-                              {u.phone}
-                            </td>
-                            <td className="py-2.5 px-3 font-mono font-semibold text-[#FDE68A]">
-                              {u.referralCode}
-                            </td>
-                            <td className="py-2.5 px-3 font-mono font-bold text-emerald-300 tabular-nums">
+                              <p className="text-xs font-mono text-[#FDE68A]/90 tabular-nums mt-0.5">
+                                {u.phone} · <span className="text-purple-200">{u.referralCode}</span>
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-end gap-1 shrink-0">
+                            {u.isTeamLeader && (
+                              <span className="px-2 py-0.5 rounded-md bg-amber-400/20 border border-amber-300/50 text-[10px] font-bold text-[#FDE68A]">
+                                Leader
+                              </span>
+                            )}
+                            {u.isAccountBlocked && (
+                              <span className="px-2 py-0.5 rounded-md bg-rose-500/25 border border-rose-400/60 text-[10px] font-bold text-rose-200">
+                                Acc Blocked
+                              </span>
+                            )}
+                            {u.isChatBlocked && (
+                              <span className="px-2 py-0.5 rounded-md bg-orange-500/25 border border-orange-400/60 text-[10px] font-bold text-orange-200">
+                                Chat Blocked
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Clean 4-Metric Card Grid */}
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                          <div className="rounded-xl bg-[#220846]/90 border border-[#FDE68A]/15 px-2.5 py-2">
+                            <span className="block text-[10px] text-purple-200/75">Balance</span>
+                            <span className="font-mono font-bold text-emerald-300 tabular-nums">
                               Rs. {u.balance.toLocaleString()}
-                            </td>
-                            <td className="py-2.5 px-3 font-mono text-[11px] text-purple-200/90 tabular-nums">
-                              {team.level1.length}/{team.level2.length}/{team.level3.length} · Comm Rs.{' '}
-                              {u.referralCommissionEarned.toLocaleString()}
-                            </td>
-                            <td className="py-2.5 px-3">
-                              <div className="flex items-center justify-end gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setBalanceModal({ user: u, mode: 'plus' });
-                                    setBalanceAmountInput('');
-                                  }}
-                                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] cursor-pointer"
-                                  title="Balance Plus"
-                                >
-                                  + Plus
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setBalanceModal({ user: u, mode: 'cut' });
-                                    setBalanceAmountInput('');
-                                  }}
-                                  className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px] cursor-pointer"
-                                  title="Balance Cut"
-                                >
-                                  - Cut
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditUserModal(u);
-                                    setEditName(u.name);
-                                    setEditPhone(u.phone);
-                                    setEditRefCode(u.referralCode);
-                                    setEditReferredBy(u.referredByCode || '');
-                                    setEditIsLeader(u.isTeamLeader);
-                                  }}
-                                  className="px-2.5 py-1 rounded-lg border border-[#FDE68A]/45 bg-[#2A0B57] hover:bg-[#381073] font-bold text-[#FDE68A] text-[11px] cursor-pointer"
-                                >
-                                  Edit
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setInspectedUser(u)}
-                                  className="px-2.5 py-1 rounded-lg border border-[#FDE68A]/35 bg-white/10 hover:bg-white/20 font-semibold text-white text-[11px] cursor-pointer"
-                                >
-                                  Team
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    onUpdateDb({
-                                      ...db,
-                                      users: db.users.map((item) =>
-                                        item.id === u.id
-                                          ? { ...item, isTeamLeader: !item.isTeamLeader }
-                                          : item
-                                      ),
-                                    })
-                                  }
-                                  className="px-2.5 py-1 rounded-lg border border-amber-400/45 bg-amber-500/20 font-semibold text-[#FDE68A] text-[11px] cursor-pointer"
-                                >
-                                  {u.isTeamLeader ? 'Unset' : 'Leader'}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => onImpersonateUser(u.id)}
-                                  className="px-2.5 py-1 rounded-lg royal-btn-glow text-white font-bold text-[11px] cursor-pointer"
-                                >
-                                  Login
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
+                            </span>
+                          </div>
+                          <div className="rounded-xl bg-[#220846]/90 border border-[#FDE68A]/15 px-2.5 py-2">
+                            <span className="block text-[10px] text-purple-200/75">Invested</span>
+                            <span className="font-mono font-bold text-white tabular-nums">
+                              Rs. {u.totalInvested.toLocaleString()}
+                            </span>
+                          </div>
+                          <div className="rounded-xl bg-[#220846]/90 border border-[#FDE68A]/15 px-2.5 py-2">
+                            <span className="block text-[10px] text-purple-200/75">Commission</span>
+                            <span className="font-mono font-bold text-[#FDE68A] tabular-nums">
+                              Rs. {u.referralCommissionEarned.toLocaleString()}
+                            </span>
+                          </div>
+                          <div className="rounded-xl bg-[#220846]/90 border border-[#FDE68A]/15 px-2.5 py-2">
+                            <span className="block text-[10px] text-purple-200/75">Team L1/L2/L3</span>
+                            <span className="font-mono font-bold text-purple-100 tabular-nums">
+                              {team.level1.length}/{team.level2.length}/{team.level3.length}
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Wrapped Action Buttons (No Slide Scroll) */}
+                        <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[#FDE68A]/15">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setBalanceModal({ user: u, mode: 'plus' });
+                              setBalanceAmountInput('');
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] cursor-pointer"
+                          >
+                            + Plus
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setBalanceModal({ user: u, mode: 'cut' });
+                              setBalanceAmountInput('');
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px] cursor-pointer"
+                          >
+                            - Cut
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditUserModal(u);
+                              setEditName(u.name);
+                              setEditPhone(u.phone);
+                              setEditRefCode(u.referralCode);
+                              setEditReferredBy(u.referredByCode || '');
+                              setEditIsLeader(u.isTeamLeader);
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg border border-[#FDE68A]/45 bg-[#2A0B57] hover:bg-[#381073] font-bold text-[#FDE68A] text-[11px] cursor-pointer"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setInspectedUser(u)}
+                            className="px-2.5 py-1.5 rounded-lg border border-[#FDE68A]/35 bg-white/10 hover:bg-white/20 font-semibold text-white text-[11px] cursor-pointer"
+                          >
+                            Team
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateDb({
+                                ...db,
+                                users: db.users.map((item) =>
+                                  item.id === u.id
+                                    ? { ...item, isTeamLeader: !item.isTeamLeader }
+                                    : item
+                                ),
+                              })
+                            }
+                            className="px-2.5 py-1.5 rounded-lg border border-amber-400/45 bg-amber-500/20 font-semibold text-[#FDE68A] text-[11px] cursor-pointer"
+                          >
+                            {u.isTeamLeader ? 'Unset Leader' : 'Leader'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedChatUserId(u.id);
+                              setSection('chat');
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg border border-purple-400/45 bg-purple-600/25 hover:bg-purple-600/40 font-semibold text-purple-100 text-[11px] cursor-pointer"
+                          >
+                            Chat
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onImpersonateUser(u.id)}
+                            className="px-2.5 py-1.5 rounded-lg royal-btn-glow text-white font-bold text-[11px] cursor-pointer"
+                          >
+                            Login
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isModBusy}
+                            onClick={() => void handleToggleUserModeration(u, 'isAccountBlocked')}
+                            className={`px-2.5 py-1.5 rounded-lg font-bold text-[11px] cursor-pointer disabled:opacity-50 ${
+                              u.isAccountBlocked
+                                ? 'bg-emerald-600/90 hover:bg-emerald-500 text-white'
+                                : 'bg-rose-700/85 hover:bg-rose-600 text-white border border-rose-400/50'
+                            }`}
+                          >
+                            {u.isAccountBlocked ? 'Unblock Acc' : 'Block Acc'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isModBusy}
+                            onClick={() => void handleToggleUserModeration(u, 'isChatBlocked')}
+                            className={`px-2.5 py-1.5 rounded-lg font-bold text-[11px] cursor-pointer disabled:opacity-50 ${
+                              u.isChatBlocked
+                                ? 'bg-emerald-600/90 hover:bg-emerald-500 text-white'
+                                : 'bg-amber-700/85 hover:bg-amber-600 text-white border border-amber-400/50'
+                            }`}
+                          >
+                            {u.isChatBlocked ? 'Unblock Chat' : 'Block Chat'}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
 
@@ -2973,6 +3129,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                   {thread.displayPhone}
                                 </span>
                               )}
+                              {thread.user?.isAccountBlocked && (
+                                <span className="px-1.5 py-0.5 rounded bg-rose-500/25 border border-rose-400/60 text-[9.5px] font-bold text-rose-200">
+                                  Acc Blocked
+                                </span>
+                              )}
+                              {thread.user?.isChatBlocked && (
+                                <span className="px-1.5 py-0.5 rounded bg-orange-500/25 border border-orange-400/60 text-[9.5px] font-bold text-orange-200">
+                                  Chat Blocked
+                                </span>
+                              )}
                             </div>
                             <p
                               className={`text-xs truncate ${
@@ -3008,12 +3174,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               )}
             </div>
           ) : (
-            /* Step 2: Full Chat Box View for Selected User (with Back button) */
+            /* Step 2: Full Chat Box View for Selected User (with Back + Block Account & Block Chat) */
             (() => {
               const selectedUser = db.users.find((u) => u.id === selectedChatUserId);
+              const isModBusy = selectedUser ? moderatingUserId === selectedUser.id : false;
               return (
                 <div className="flex flex-col h-[72vh] min-h-[480px] max-h-[760px]">
-                  <div className="px-4 sm:px-5 py-3.5 border-b border-[#FDE68A]/25 bg-[#230847]/95 flex items-center justify-between gap-3 shrink-0">
+                  <div className="px-4 sm:px-5 py-3.5 border-b border-[#FDE68A]/25 bg-[#230847]/95 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shrink-0">
                     <div className="flex items-center gap-3 min-w-0">
                       <button
                         type="button"
@@ -3024,9 +3191,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         <span>Back</span>
                       </button>
                       <div className="min-w-0">
-                        <p className="font-display font-bold text-sm sm:text-base text-white truncate">
-                          {selectedUser?.name || 'Investor'}
-                        </p>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <p className="font-display font-bold text-sm sm:text-base text-white truncate">
+                            {selectedUser?.name || 'Investor'}
+                          </p>
+                          {selectedUser?.isAccountBlocked && (
+                            <span className="px-2 py-0.5 rounded bg-rose-500/25 border border-rose-400/60 text-[10px] font-bold text-rose-200">
+                              Account Blocked
+                            </span>
+                          )}
+                          {selectedUser?.isChatBlocked && (
+                            <span className="px-2 py-0.5 rounded bg-orange-500/25 border border-orange-400/60 text-[10px] font-bold text-orange-200">
+                              Chat Blocked
+                            </span>
+                          )}
+                        </div>
                         <p className="text-[11px] font-mono text-[#FDE68A]/90 truncate tabular-nums">
                           {selectedUser?.phone || ''}{' '}
                           {selectedUser
@@ -3037,13 +3216,43 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     </div>
 
                     {selectedUser && (
-                      <button
-                        type="button"
-                        onClick={() => onImpersonateUser(selectedUser.id)}
-                        className="px-3 py-1.5 rounded-xl royal-btn-glow text-[11px] font-bold text-white cursor-pointer shrink-0"
-                      >
-                        Open Account
-                      </button>
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={isModBusy}
+                          onClick={() =>
+                            void handleToggleUserModeration(selectedUser, 'isAccountBlocked')
+                          }
+                          className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer disabled:opacity-50 ${
+                            selectedUser.isAccountBlocked
+                              ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                              : 'bg-rose-600 hover:bg-rose-500 text-white border border-rose-300/40'
+                          }`}
+                        >
+                          {selectedUser.isAccountBlocked ? 'Unblock Account' : 'Block Account'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isModBusy}
+                          onClick={() =>
+                            void handleToggleUserModeration(selectedUser, 'isChatBlocked')
+                          }
+                          className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer disabled:opacity-50 ${
+                            selectedUser.isChatBlocked
+                              ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                              : 'bg-amber-600 hover:bg-amber-500 text-white border border-amber-300/40'
+                          }`}
+                        >
+                          {selectedUser.isChatBlocked ? 'Unblock Chat' : 'Block Chat'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onImpersonateUser(selectedUser.id)}
+                          className="px-3 py-1.5 rounded-xl royal-btn-glow text-[11px] font-bold text-white cursor-pointer"
+                        >
+                          Open Account
+                        </button>
+                      </div>
                     )}
                   </div>
 

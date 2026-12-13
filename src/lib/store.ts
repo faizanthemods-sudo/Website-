@@ -937,38 +937,236 @@ export function getTeamDownline(db: AppDatabase, user: User): DownlineLevelData 
   };
 }
 
-// Keep live chat archives strictly in runtime memory (never saved to localStorage)
+const USER_CHAT_STORAGE_PREFIX = 'malika_user_chat_v4_';
+const USER_CHAT_READ_AT_PREFIX = 'malika_user_chat_read_v4_';
+const USER_CHAT_READ_IDS_PREFIX = 'malika_user_chat_read_ids_v4_';
+const USER_CHAT_NOTIFIED_IDS_PREFIX = 'malika_user_chat_notified_v4_';
+const ADMIN_CHAT_STORAGE_KEY = 'malika_admin_chat_v4';
+const ADMIN_CHAT_READ_MAP_KEY = 'malika_admin_chat_read_v4';
+const ADMIN_CHAT_READ_IDS_KEY = 'malika_admin_chat_read_ids_v4';
+const ADMIN_CHAT_NOTIFIED_IDS_KEY = 'malika_admin_chat_notified_v4';
+
 const memoryUserChatArchives = new Map<string, ChatMessage[]>();
-let memoryAdminChatArchive: Record<string, ChatMessage[]> = {};
+let memoryAdminChatArchive: Record<string, ChatMessage[]> | null = null;
+
+function readIdSet(key: string): Set<string> {
+  if (typeof window === 'undefined' || !key) return new Set();
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.map(String)) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function appendIdSet(key: string, ids: string[], maxKeep = 300): void {
+  if (typeof window === 'undefined' || !key || ids.length === 0) return;
+  try {
+    const current = Array.from(readIdSet(key));
+    const existing = new Set(current);
+    let changed = false;
+    for (const id of ids) {
+      if (id && !existing.has(id)) {
+        existing.add(id);
+        current.push(id);
+        changed = true;
+      }
+    }
+    if (changed) {
+      localStorage.setItem(key, JSON.stringify(current.slice(-maxKeep)));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function mergeAndSortMessages(lists: ChatMessage[][]): ChatMessage[] {
+  const byId = new Map<string, ChatMessage>();
+  for (const list of lists) {
+    for (const msg of list) {
+      if (msg && msg.id) {
+        const prev = byId.get(msg.id);
+        byId.set(msg.id, {
+          ...prev,
+          ...msg,
+          seenByRecipient: Boolean(prev?.seenByRecipient || msg.seenByRecipient),
+        });
+      }
+    }
+  }
+  return Array.from(byId.values()).sort(
+    (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+  );
+}
 
 export function loadUserChatArchive(userId: string): ChatMessage[] {
-  return memoryUserChatArchives.get(userId) || [];
+  if (!userId) return [];
+  const inMem = memoryUserChatArchives.get(userId);
+  if (inMem && inMem.length > 0) return inMem;
+  if (typeof window === 'undefined') return inMem || [];
+  try {
+    const raw = localStorage.getItem(`${USER_CHAT_STORAGE_PREFIX}${userId}`);
+    if (!raw) return inMem || [];
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      const sorted = mergeAndSortMessages([parsed as ChatMessage[]]);
+      memoryUserChatArchives.set(userId, sorted);
+      return sorted;
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return inMem || [];
 }
 
 export function saveUserChatArchive(userId: string, messages: ChatMessage[]): void {
-  memoryUserChatArchives.set(userId, messages);
+  if (!userId) return;
+  const cleaned = mergeAndSortMessages([messages]).slice(-200);
+  memoryUserChatArchives.set(userId, cleaned);
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(`${USER_CHAT_STORAGE_PREFIX}${userId}`, JSON.stringify(cleaned));
+  } catch {
+    try {
+      const compact = cleaned.slice(-80).map((m) =>
+        m.imageUrl && m.imageUrl.startsWith('data:') && m.imageUrl.length > 32768
+          ? { ...m, imageUrl: undefined }
+          : m
+      );
+      localStorage.setItem(`${USER_CHAT_STORAGE_PREFIX}${userId}`, JSON.stringify(compact));
+    } catch {
+      // Ignore quota errors
+    }
+  }
+}
+
+export function getUserChatReadAt(userId: string): number {
+  if (typeof window === 'undefined' || !userId) return 0;
+  try {
+    const raw = localStorage.getItem(`${USER_CHAT_READ_AT_PREFIX}${userId}`);
+    return raw ? Number(raw) || 0 : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function getUserReadMessageIds(userId: string): Set<string> {
+  if (!userId) return new Set();
+  return readIdSet(`${USER_CHAT_READ_IDS_PREFIX}${userId}`);
+}
+
+export function getUserNotifiedMessageIds(userId: string): Set<string> {
+  if (!userId) return new Set();
+  return readIdSet(`${USER_CHAT_NOTIFIED_IDS_PREFIX}${userId}`);
+}
+
+export function markUserMessagesNotified(userId: string, ids: string[]): void {
+  if (!userId || ids.length === 0) return;
+  appendIdSet(`${USER_CHAT_NOTIFIED_IDS_PREFIX}${userId}`, ids);
+}
+
+export function markUserChatRead(
+  userId: string,
+  timestampMs = Date.now(),
+  messageIds: string[] = []
+): void {
+  if (typeof window === 'undefined' || !userId) return;
+  try {
+    const prev = getUserChatReadAt(userId);
+    localStorage.setItem(`${USER_CHAT_READ_AT_PREFIX}${userId}`, String(Math.max(prev, timestampMs)));
+    if (messageIds.length > 0) {
+      appendIdSet(`${USER_CHAT_READ_IDS_PREFIX}${userId}`, messageIds);
+      appendIdSet(`${USER_CHAT_NOTIFIED_IDS_PREFIX}${userId}`, messageIds);
+    }
+  } catch {
+    // Ignore
+  }
 }
 
 export function loadAdminChatArchive(): Record<string, ChatMessage[]> {
+  if (memoryAdminChatArchive) return memoryAdminChatArchive;
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(ADMIN_CHAT_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, ChatMessage[]>;
+      if (parsed && typeof parsed === 'object') {
+        memoryAdminChatArchive = parsed;
+        return parsed;
+      }
+    }
+  } catch {
+    // Ignore
+  }
+  memoryAdminChatArchive = {};
   return memoryAdminChatArchive;
 }
 
 export function saveAdminChatArchive(map: Record<string, ChatMessage[]>): void {
-  memoryAdminChatArchive = { ...map };
+  const trimmed: Record<string, ChatMessage[]> = {};
+  for (const [uid, list] of Object.entries(map)) {
+    if (Array.isArray(list) && list.length > 0) {
+      trimmed[uid] = mergeAndSortMessages([list]).slice(-100);
+    }
+  }
+  memoryAdminChatArchive = trimmed;
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(ADMIN_CHAT_STORAGE_KEY, JSON.stringify(trimmed));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+export function getAdminThreadReadMap(): Record<string, number> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(ADMIN_CHAT_READ_MAP_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, number>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function getAdminReadMessageIds(): Set<string> {
+  return readIdSet(ADMIN_CHAT_READ_IDS_KEY);
+}
+
+export function getAdminNotifiedMessageIds(): Set<string> {
+  return readIdSet(ADMIN_CHAT_NOTIFIED_IDS_KEY);
+}
+
+export function markAdminMessagesNotified(ids: string[]): void {
+  if (ids.length === 0) return;
+  appendIdSet(ADMIN_CHAT_NOTIFIED_IDS_KEY, ids);
+}
+
+export function markAdminThreadRead(
+  threadUserId: string,
+  timestampMs = Date.now(),
+  messageIds: string[] = []
+): void {
+  if (typeof window === 'undefined' || !threadUserId) return;
+  try {
+    const map = getAdminThreadReadMap();
+    map[threadUserId] = Math.max(map[threadUserId] || 0, timestampMs);
+    localStorage.setItem(ADMIN_CHAT_READ_MAP_KEY, JSON.stringify(map));
+    if (messageIds.length > 0) {
+      appendIdSet(ADMIN_CHAT_READ_IDS_KEY, messageIds);
+      appendIdSet(ADMIN_CHAT_NOTIFIED_IDS_KEY, messageIds);
+    }
+  } catch {
+    // Ignore
+  }
 }
 
 export function purgeExpiredRelayMessages(db: AppDatabase): { db: AppDatabase; purged: boolean } {
-  const cutoff = Date.now() - TWO_HOURS_MS;
-  const filtered = db.chatRelayQueue.filter(
-    (msg) => new Date(msg.createdAt).getTime() >= cutoff
-  );
-  if (filtered.length === db.chatRelayQueue.length) {
-    return { db, purged: false };
-  }
-  return {
-    db: { ...db, chatRelayQueue: filtered },
-    purged: true,
-  };
+  // Chat history is persisted relationally in MySQL chat_messages; keep client state intact.
+  return { db, purged: false };
 }
 
 export function consumeRelayMessagesForUser(
@@ -978,28 +1176,17 @@ export function consumeRelayMessagesForUser(
   const existing = loadUserChatArchive(userId);
   const existingIds = new Set(existing.map((m) => m.id));
 
-  const incomingFromAdmin = db.chatRelayQueue.filter(
-    (m) => m.threadUserId === userId && m.senderRole === 'admin'
-  );
+  // Merge ALL messages belonging to this user's thread (both user-sent and admin replies)
+  const threadMessages = db.chatRelayQueue.filter((m) => m.threadUserId === userId);
+  const newlyReceived = threadMessages.filter((m) => !existingIds.has(m.id));
+  const merged = mergeAndSortMessages([existing, threadMessages]);
 
-  const newlyReceived = incomingFromAdmin.filter((m) => !existingIds.has(m.id));
-  const merged = [...existing, ...newlyReceived].sort(
-    (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
-  );
-
-  if (newlyReceived.length > 0) {
+  if (newlyReceived.length > 0 || merged.length !== existing.length) {
     saveUserChatArchive(userId, merged);
   }
 
-  const remainingQueue = db.chatRelayQueue.filter(
-    (m) => !(m.threadUserId === userId && m.senderRole === 'admin')
-  );
-
   return {
-    db:
-      remainingQueue.length !== db.chatRelayQueue.length
-        ? { ...db, chatRelayQueue: remainingQueue }
-        : db,
+    db,
     archive: merged,
     newlyReceived,
   };
@@ -1009,43 +1196,65 @@ export function consumeRelayMessagesForAdmin(
   db: AppDatabase,
   threadUserId: string
 ): { db: AppDatabase; archiveMap: Record<string, ChatMessage[]>; newlyReceived: ChatMessage[] } {
-  const archiveMap = loadAdminChatArchive();
+  const archiveMap = { ...loadAdminChatArchive() };
   const threadExisting = archiveMap[threadUserId] || [];
   const existingIds = new Set(threadExisting.map((m) => m.id));
 
-  const incomingFromUser = db.chatRelayQueue.filter(
-    (m) => m.threadUserId === threadUserId && m.senderRole === 'user'
-  );
+  const incomingForThread = db.chatRelayQueue.filter((m) => m.threadUserId === threadUserId);
+  const newlyReceived = incomingForThread.filter((m) => !existingIds.has(m.id));
+  const merged = mergeAndSortMessages([threadExisting, incomingForThread]);
 
-  const newlyReceived = incomingFromUser.filter((m) => !existingIds.has(m.id));
-  const merged = [...threadExisting, ...newlyReceived].sort(
-    (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
-  );
-
-  if (newlyReceived.length > 0) {
+  if (newlyReceived.length > 0 || merged.length !== threadExisting.length) {
     archiveMap[threadUserId] = merged;
     saveAdminChatArchive(archiveMap);
   }
 
-  const remainingQueue = db.chatRelayQueue.filter(
-    (m) => !(m.threadUserId === threadUserId && m.senderRole === 'user')
+  const latestUserMsgTime = merged.reduce(
+    (max, m) => Math.max(max, new Date(m.createdAt).getTime() || 0),
+    Date.now()
   );
+  const readIds = merged.filter((m) => m.senderRole === 'user').map((m) => m.id);
+  markAdminThreadRead(threadUserId, latestUserMsgTime, readIds);
 
   return {
-    db:
-      remainingQueue.length !== db.chatRelayQueue.length
-        ? { ...db, chatRelayQueue: remainingQueue }
-        : db,
+    db,
     archiveMap,
     newlyReceived,
   };
 }
 
+export function getUnreadMessagesForUser(db: AppDatabase, userId: string): ChatMessage[] {
+  const readAt = getUserChatReadAt(userId);
+  const readIds = getUserReadMessageIds(userId);
+  const archive = loadUserChatArchive(userId);
+  const combined = mergeAndSortMessages([
+    archive,
+    db.chatRelayQueue.filter((m) => m.threadUserId === userId),
+  ]);
+  return combined.filter(
+    (m) =>
+      m.senderRole === 'admin' &&
+      !m.seenByRecipient &&
+      !readIds.has(m.id) &&
+      new Date(m.createdAt).getTime() > readAt
+  );
+}
+
 export function getUnreadCountForUser(db: AppDatabase, userId: string): number {
-  return db.chatRelayQueue.filter((m) => m.threadUserId === userId && m.senderRole === 'admin')
-    .length;
+  return getUnreadMessagesForUser(db, userId).length;
+}
+
+export function getUnreadMessagesForAdmin(db: AppDatabase): ChatMessage[] {
+  const readMap = getAdminThreadReadMap();
+  const readIds = getAdminReadMessageIds();
+  return db.chatRelayQueue.filter((m) => {
+    if (m.senderRole !== 'user') return false;
+    if (m.seenByRecipient || readIds.has(m.id)) return false;
+    const lastRead = readMap[m.threadUserId] || 0;
+    return new Date(m.createdAt).getTime() > lastRead;
+  });
 }
 
 export function getUnreadCountForAdmin(db: AppDatabase): number {
-  return db.chatRelayQueue.filter((m) => m.senderRole === 'user').length;
+  return getUnreadMessagesForAdmin(db).length;
 }

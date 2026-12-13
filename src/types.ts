@@ -9,6 +9,8 @@ export interface User {
   passwordHash: string;
   role: UserRole;
   isTeamLeader: boolean;
+  isAccountBlocked?: boolean;
+  isChatBlocked?: boolean;
   referralCode: string;
   referredByCode: string | null;
   joinedViaLink: boolean;
@@ -179,6 +181,7 @@ export interface ChatMessage {
   senderName: string;
   text: string;
   imageUrl?: string;
+  seenByRecipient?: boolean;
   createdAt: string;
 }
 

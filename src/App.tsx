@@ -22,6 +22,7 @@ import {
   fetchCurrentSessionUser,
   fetchPublicBootstrap,
   logoutFromServer,
+  onAccountBlocked,
 } from './lib/api';
 import { warmAndCacheStaticAssets } from './lib/assetCache';
 import {
@@ -147,6 +148,7 @@ export default function App() {
   const [isPlanPosterOpen, setIsPlanPosterOpen] = useState(false);
   const [isRemoteHydrated, setIsRemoteHydrated] = useState(false);
   const [hasAdminAccount, setHasAdminAccount] = useState(true);
+  const [blockedAccountMessage, setBlockedAccountMessage] = useState('');
   const lastLocalMutationRef = useRef<number>(0);
   const nextScrollSmoothRef = useRef<boolean>(false);
 
@@ -207,6 +209,22 @@ export default function App() {
   // Pre-cache all icons, logo, backgrounds, and section thumbnails locally in the browser
   useEffect(() => {
     void warmAndCacheStaticAssets();
+  }, []);
+
+  // Force immediate logout + show Account Blocked popup whenever backend rejects session as ACCOUNT_BLOCKED
+  useEffect(() => {
+    return onAccountBlocked((msg) => {
+      const nextSession: SessionState = { authUserId: null, impersonatedUserId: null };
+      setSession(nextSession);
+      saveSession(nextSession);
+      setBlockedAccountMessage(msg || 'Your account has been blocked by Admin.');
+      setMoreSubpage('hub');
+      setActiveTab('home');
+      setIsSupportTopModalOpen(false);
+      setIsProofUploadOpen(false);
+      setIsPlanPosterOpen(false);
+      setHideNavigationChrome(false);
+    });
   }, []);
 
   // Restore persistent session from HttpOnly JWT cookie and sync from Express + MySQL API
@@ -475,6 +493,20 @@ export default function App() {
     handleNavigate('admin');
   };
 
+  const handleMarkUserThreadReadLocal = useCallback((threadUserId: string) => {
+    setDb((prev) => {
+      let changed = false;
+      const nextQueue = prev.chatRelayQueue.map((m) => {
+        if (m.threadUserId === threadUserId && m.senderRole === 'admin' && !m.seenByRecipient) {
+          changed = true;
+          return { ...m, seenByRecipient: true };
+        }
+        return m;
+      });
+      return changed ? { ...prev, chatRelayQueue: nextQueue } : prev;
+    });
+  }, []);
+
   if (!activeUser) {
     return (
       <MotionConfig reducedMotion="user">
@@ -483,7 +515,12 @@ export default function App() {
           db={db}
           hasAdmin={hasAdminAccount}
           screenPrefs={screenPrefs}
-          onAuthComplete={handleAuthComplete}
+          blockedPopupMessage={blockedAccountMessage}
+          onDismissBlockedPopup={() => setBlockedAccountMessage('')}
+          onAuthComplete={(user, freshDb) => {
+            setBlockedAccountMessage('');
+            handleAuthComplete(user, freshDb);
+          }}
         />
       </MotionConfig>
     );
@@ -519,7 +556,7 @@ export default function App() {
           <ChatNotificationToast
             db={db}
             currentUser={activeUser}
-            isChatActive={false}
+            isChatActive={activeTab === 'live_chat'}
             onOpenLiveChat={() => handleNavigate('live_chat')}
           />
         )}
@@ -545,6 +582,7 @@ export default function App() {
             db={db}
             currentUser={activeUser}
             onUpdateDb={updateDb}
+            onMarkThreadReadLocal={handleMarkUserThreadReadLocal}
             onBack={() => handleNavigate('home')}
           />
         ) : (

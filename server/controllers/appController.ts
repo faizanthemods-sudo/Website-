@@ -101,6 +101,13 @@ export async function sendChatMessage(req: AuthenticatedRequest, res: Response):
     res.status(403).json({ error: 'You can only send messages in your own support thread.' });
     return;
   }
+  if (!isAdmin && req.authUser.isChatBlocked) {
+    res.status(403).json({
+      error: 'Your live chat access has been blocked by Admin.',
+      code: 'CHAT_BLOCKED',
+    });
+    return;
+  }
 
   const senderRole = isAdmin && message.senderRole === 'admin' ? 'admin' : 'user';
   const senderName =
@@ -166,6 +173,44 @@ export async function getChatMessages(req: AuthenticatedRequest, res: Response):
   } catch (err) {
     res.status(500).json({
       error: err instanceof Error ? err.message : 'Failed to load thread messages.',
+    });
+  }
+}
+
+export async function markChatThreadRead(req: AuthenticatedRequest, res: Response): Promise<void> {
+  if (!req.authUser) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+  const isAdmin = req.authUser.role === 'admin';
+  const threadUserId = isAdmin
+    ? String(req.body?.threadUserId || '').trim()
+    : req.authUser.id;
+
+  if (!threadUserId) {
+    res.status(400).json({ error: 'threadUserId is required.' });
+    return;
+  }
+  if (!isAdmin && threadUserId !== req.authUser.id) {
+    res.status(403).json({ error: 'Forbidden.' });
+    return;
+  }
+
+  // Recipient reading: admin marks 'user' messages as seen; user marks 'admin' messages as seen
+  const targetSenderRole = isAdmin ? 'user' : 'admin';
+
+  try {
+    await ensureSchema();
+    await getDbPool().query(
+      `UPDATE chat_messages
+       SET seen_by_recipient = 1
+       WHERE thread_user_id = ? AND sender_role = ? AND seen_by_recipient = 0`,
+      [threadUserId, targetSenderRole]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to mark chat messages as read.',
     });
   }
 }
@@ -695,6 +740,57 @@ export async function updateAdminUser(req: AuthenticatedRequest, res: Response):
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update user.' });
+  }
+}
+
+export async function moderateAdminUser(req: AuthenticatedRequest, res: Response): Promise<void> {
+  const id = String(req.params.id || '').trim();
+  const b = req.body || {};
+  if (!id) {
+    res.status(400).json({ error: 'User ID is required.' });
+    return;
+  }
+  try {
+    await ensureSchema();
+    const [existingRows] = await getDbPool().query<RowDataPacket[]>(
+      'SELECT id, role FROM users WHERE id = ? LIMIT 1',
+      [id]
+    );
+    if (!existingRows.length) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+    if (existingRows[0].role === 'admin') {
+      res.status(400).json({ error: 'Cannot block an admin account.' });
+      return;
+    }
+
+    await getDbPool().query(
+      `UPDATE users SET
+        is_account_blocked = COALESCE(?, is_account_blocked),
+        is_chat_blocked = COALESCE(?, is_chat_blocked)
+       WHERE id = ?`,
+      [
+        b.isAccountBlocked !== undefined ? (b.isAccountBlocked ? 1 : 0) : null,
+        b.isChatBlocked !== undefined ? (b.isChatBlocked ? 1 : 0) : null,
+        id,
+      ]
+    );
+
+    const [updatedRows] = await getDbPool().query<RowDataPacket[]>(
+      `SELECT u.*, p.whatsapp_reward_status, p.whatsapp_screenshot_url,
+              p.bound_method_name, p.bound_account_number, p.bound_holder_name
+       FROM users u
+       LEFT JOIN profiles p ON p.user_id = u.id
+       WHERE u.id = ?
+       LIMIT 1`,
+      [id]
+    );
+    res.json({ ok: true, user: mapUserRow(updatedRows[0]) });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to update user block status.',
+    });
   }
 }
 

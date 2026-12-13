@@ -28,6 +28,8 @@ import {
   listPromos,
   listProofs,
   listWithdrawals,
+  markChatThreadRead,
+  moderateAdminUser,
   postAppState,
   redeemPromoCode,
   reviewDeposit,
@@ -76,6 +78,7 @@ router.post(
 // Support Live Chat
 router.post('/chat/send', requireAuth, sendChatMessage);
 router.get('/chat/messages', requireAuth, getChatMessages);
+router.post('/chat/read', requireAuth, markChatThreadRead);
 
 // Investment Plans
 router.get('/plans', listPlans);
@@ -111,6 +114,7 @@ router.delete('/promos/:id', requireAuth, requireAdmin, deletePromo);
 // Admin User Management & Settings
 router.get('/admin/users', requireAuth, requireAdmin, listAdminUsers);
 router.patch('/admin/users/:id', requireAuth, requireAdmin, updateAdminUser);
+router.patch('/admin/users/:id/moderation', requireAuth, requireAdmin, moderateAdminUser);
 router.get('/admin/settings', requireAuth, requireAdmin, getAdminSettings);
 router.put('/admin/settings', requireAuth, requireAdmin, updateAdminSettings);
 

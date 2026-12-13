@@ -12,6 +12,8 @@ CREATE TABLE IF NOT EXISTS `users` (
   `password_hash` VARCHAR(255) NOT NULL,
   `role` ENUM('user', 'admin') NOT NULL DEFAULT 'user',
   `is_team_leader` TINYINT(1) NOT NULL DEFAULT 0,
+  `is_account_blocked` TINYINT(1) NOT NULL DEFAULT 0,
+  `is_chat_blocked` TINYINT(1) NOT NULL DEFAULT 0,
   `referral_code` VARCHAR(32) NOT NULL,
   `referred_by_code` VARCHAR(32) NULL,
   `joined_via_link` TINYINT(1) NOT NULL DEFAULT 0,

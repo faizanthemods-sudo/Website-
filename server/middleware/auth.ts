@@ -163,7 +163,17 @@ export async function requireAuth(
       return;
     }
 
-    req.authUser = mapUserRow(rows[0]);
+    const mapped = mapUserRow(rows[0]);
+    if (mapped.isAccountBlocked && mapped.role !== 'admin') {
+      clearAuthCookie(req, res);
+      res.status(403).json({
+        error: 'Your account has been blocked by Admin.',
+        code: 'ACCOUNT_BLOCKED',
+      });
+      return;
+    }
+
+    req.authUser = mapped;
     req.authToken = token;
     next();
   } catch (err) {

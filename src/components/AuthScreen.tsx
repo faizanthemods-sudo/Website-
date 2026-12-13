@@ -1,6 +1,11 @@
 import { AnimatePresence, motion } from 'motion/react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { bootstrapAdminApi, loginUserApi, registerUserApi } from '../lib/api';
+import {
+  AccountBlockedError,
+  bootstrapAdminApi,
+  loginUserApi,
+  registerUserApi,
+} from '../lib/api';
 import { getDefaultSettings, normalizePhone } from '../lib/store';
 import type { AppDatabase, ScreenPreferences, User } from '../types';
 import { AnimatedRoyalBackdrop } from './AnimatedRoyalBackdrop';
@@ -15,6 +20,8 @@ interface AuthScreenProps {
   db: AppDatabase;
   hasAdmin?: boolean;
   screenPrefs: ScreenPreferences;
+  blockedPopupMessage?: string;
+  onDismissBlockedPopup?: () => void;
   onAuthComplete: (user: User, freshDb: AppDatabase) => void;
 }
 
@@ -22,6 +29,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   db,
   hasAdmin = true,
   screenPrefs,
+  blockedPopupMessage = '',
+  onDismissBlockedPopup,
   onAuthComplete,
 }) => {
   const [mode, setMode] = useState<'login' | 'register' | 'bootstrap_admin'>(() => {
@@ -43,6 +52,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [showPassword, setShowPassword] = useState(false);
   const [referralCode, setReferralCode] = useState('');
   const [error, setError] = useState('');
+  const [blockedModalMsg, setBlockedModalMsg] = useState(blockedPopupMessage);
   const [busy, setBusy] = useState(false);
   const [authStageText, setAuthStageText] = useState('');
 
@@ -94,6 +104,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     }
   }, []);
 
+  useEffect(() => {
+    if (blockedPopupMessage) {
+      setBlockedModalMsg(blockedPopupMessage);
+    }
+  }, [blockedPopupMessage]);
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
@@ -120,7 +136,19 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       await new Promise((r) => window.setTimeout(r, 250));
       onAuthComplete(user, freshDb);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to sign in. Please try again.');
+      if (
+        err instanceof AccountBlockedError ||
+        (err as { code?: string })?.code === 'ACCOUNT_BLOCKED'
+      ) {
+        setBlockedModalMsg(
+          err instanceof Error
+            ? err.message
+            : 'Your account has been blocked by Admin.'
+        );
+        setError('');
+      } else {
+        setError(err instanceof Error ? err.message : 'Unable to sign in. Please try again.');
+      }
     } finally {
       setBusy(false);
       setAuthStageText('');
@@ -691,6 +719,61 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           </AnimatePresence>
         </div>
       </section>
+
+      {/* Account Blocked Popup Modal */}
+      <AnimatePresence>
+        {blockedModalMsg && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-[9500] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+            onClick={() => {
+              setBlockedModalMsg('');
+              onDismissBlockedPopup?.();
+            }}
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.92, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.92, y: 12 }}
+              transition={{ duration: 0.2 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md rounded-3xl bg-gradient-to-br from-[#2B0726] via-[#1C0538] to-[#140328] border-2 border-rose-400/75 shadow-[0_0_50px_rgba(244,63,94,0.35)] p-6 text-center space-y-4"
+            >
+              <div className="w-16 h-16 rounded-2xl bg-rose-500/20 border-2 border-rose-400/60 flex items-center justify-center mx-auto text-rose-300">
+                <RoyalSvg kind="lock" className="w-8 h-8" />
+              </div>
+
+              <div className="space-y-1.5">
+                <span className="inline-block px-3 py-0.5 rounded-full bg-rose-500/25 border border-rose-400/50 text-[11px] font-bold text-rose-200 uppercase tracking-wider">
+                  Access Restricted
+                </span>
+                <h2 className="font-display text-xl font-extrabold text-white">
+                  Account Blocked
+                </h2>
+                <p className="text-sm text-rose-100/95 leading-relaxed">
+                  {blockedModalMsg}
+                </p>
+                <p className="font-urdu text-sm text-amber-200/95 leading-relaxed pt-1" dir="rtl">
+                  آپ کا اکاؤنٹ ایڈمن کی طرف سے بلاک کر دیا گیا ہے۔ مزید رہنمائی کے لیے سپورٹ ٹیم سے رابطہ کریں۔
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setBlockedModalMsg('');
+                  onDismissBlockedPopup?.();
+                }}
+                className="w-full h-11 rounded-xl bg-gradient-to-r from-rose-600 to-rose-500 hover:from-rose-500 hover:to-rose-400 border border-rose-300/60 text-white font-extrabold text-sm cursor-pointer shadow-lg transition-colors"
+              >
+                OK, Understood
+              </button>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };

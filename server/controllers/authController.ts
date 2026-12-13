@@ -352,6 +352,15 @@ export async function loginUser(req: Request, res: Response): Promise<void> {
     }
 
     const user = mapUserRow(row);
+    if (user.isAccountBlocked && user.role !== 'admin') {
+      clearAuthCookie(req, res);
+      res.status(403).json({
+        error: 'Your account has been blocked by Admin. Please contact support.',
+        code: 'ACCOUNT_BLOCKED',
+      });
+      return;
+    }
+
     const token = signAuthToken(user);
     setAuthCookie(req, res, token);
     res.json({ token, user });

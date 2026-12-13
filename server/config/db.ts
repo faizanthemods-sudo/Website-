@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import mysql, { type Pool, type PoolConnection } from 'mysql2/promise';
+import mysql, { type Pool, type PoolConnection, type RowDataPacket } from 'mysql2/promise';
 
 let pool: Pool | null = null;
 let schemaInitialized = false;
@@ -120,6 +120,8 @@ export async function ensureSchema(): Promise<void> {
       password_hash VARCHAR(255) NOT NULL,
       role ENUM('user', 'admin') NOT NULL DEFAULT 'user',
       is_team_leader TINYINT(1) NOT NULL DEFAULT 0,
+      is_account_blocked TINYINT(1) NOT NULL DEFAULT 0,
+      is_chat_blocked TINYINT(1) NOT NULL DEFAULT 0,
       referral_code VARCHAR(32) NOT NULL,
       referred_by_code VARCHAR(32) NULL,
       joined_via_link TINYINT(1) NOT NULL DEFAULT 0,
@@ -363,6 +365,21 @@ export async function ensureSchema(): Promise<void> {
   for (const sql of statements) {
     await db.query(sql);
   }
+
+  // Safely add moderation columns on existing Hostinger MySQL databases
+  const ensureUserColumn = async (columnName: string, definitionSql: string) => {
+    const [colRows] = await db.query<RowDataPacket[]>(
+      `SELECT COUNT(*) AS cnt
+       FROM INFORMATION_SCHEMA.COLUMNS
+       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' AND COLUMN_NAME = ?`,
+      [columnName]
+    );
+    if (Number(colRows[0]?.cnt ?? 0) === 0) {
+      await db.query(`ALTER TABLE users ADD COLUMN \`${columnName}\` ${definitionSql}`);
+    }
+  };
+  await ensureUserColumn('is_account_blocked', 'TINYINT(1) NOT NULL DEFAULT 0 AFTER is_team_leader');
+  await ensureUserColumn('is_chat_blocked', 'TINYINT(1) NOT NULL DEFAULT 0 AFTER is_account_blocked');
 
   // Ensure default platform settings row exists
   const defaultRules = JSON.stringify([

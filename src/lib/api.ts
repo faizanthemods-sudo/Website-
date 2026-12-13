@@ -19,6 +19,29 @@ export const API_BASE_URL = resolveApiBaseUrl();
 // Auth token stored strictly in JavaScript runtime memory (never in localStorage/sessionStorage)
 let inMemoryAuthToken: string | null = null;
 
+export class AccountBlockedError extends Error {
+  code = 'ACCOUNT_BLOCKED' as const;
+  constructor(message = 'Your account has been blocked by Admin.') {
+    super(message);
+    this.name = 'AccountBlockedError';
+  }
+}
+
+type AccountBlockedCallback = (message: string) => void;
+const accountBlockedListeners = new Set<AccountBlockedCallback>();
+
+export function onAccountBlocked(cb: AccountBlockedCallback): () => void {
+  accountBlockedListeners.add(cb);
+  return () => {
+    accountBlockedListeners.delete(cb);
+  };
+}
+
+function notifyAccountBlocked(message: string): void {
+  inMemoryAuthToken = null;
+  accountBlockedListeners.forEach((cb) => cb(message));
+}
+
 export function setAuthToken(token: string | null): void {
   inMemoryAuthToken = token && token.trim() ? token.trim() : null;
 }
@@ -52,11 +75,23 @@ async function apiFetch(path: string, init: RequestInit = {}): Promise<Response>
     headers.set('Authorization', `Bearer ${inMemoryAuthToken}`);
   }
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
-  return fetch(`${API_BASE_URL}${normalizedPath}`, {
+  const res = await fetch(`${API_BASE_URL}${normalizedPath}`, {
     ...init,
     headers,
     credentials: 'include',
   });
+
+  if (res.status === 403 && normalizedPath !== '/auth/login') {
+    const cloneBody = await res
+      .clone()
+      .json()
+      .catch(() => ({})) as { code?: string; error?: string };
+    if (cloneBody?.code === 'ACCOUNT_BLOCKED') {
+      notifyAccountBlocked(cloneBody.error || 'Your account has been blocked by Admin.');
+    }
+  }
+
+  return res;
 }
 
 export interface PublicBootstrapPayload {
@@ -203,7 +238,12 @@ export async function loginUserApi(params: {
     token?: string;
     user?: User;
     error?: string;
+    code?: string;
   };
+
+  if (res.status === 403 && json.code === 'ACCOUNT_BLOCKED') {
+    throw new AccountBlockedError(json.error || 'Your account has been blocked by Admin.');
+  }
 
   if (!res.ok || !json.user) {
     throw new Error(json.error || 'Invalid phone number or password.');
@@ -362,7 +402,7 @@ export async function deleteProofFromApi(
 
 export async function sendChatMessageDirectly(
   msg: ChatMessage
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; error?: string; code?: string }> {
   try {
     const res = await apiFetch('/chat/send', {
       method: 'POST',
@@ -371,7 +411,11 @@ export async function sendChatMessageDirectly(
     });
     if (!res.ok) {
       const errBody = await res.json().catch(() => ({}));
-      return { ok: false, error: errBody?.error || 'Failed to send chat message.' };
+      return {
+        ok: false,
+        error: errBody?.error || 'Failed to send chat message.',
+        code: errBody?.code ? String(errBody.code) : undefined,
+      };
     }
     return { ok: true };
   } catch (err) {
@@ -392,6 +436,45 @@ export async function fetchThreadChatMessages(threadUserId: string): Promise<Cha
     return Array.isArray(json.messages) ? json.messages : [];
   } catch {
     return [];
+  }
+}
+
+export async function markThreadChatReadApi(threadUserId?: string): Promise<void> {
+  try {
+    await apiFetch('/chat/read', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(threadUserId ? { threadUserId } : {}),
+    });
+  } catch {
+    // Best effort server read sync
+  }
+}
+
+export async function moderateAdminUserApi(
+  userId: string,
+  moderation: { isAccountBlocked?: boolean; isChatBlocked?: boolean }
+): Promise<{ ok: boolean; user?: User; error?: string }> {
+  try {
+    const res = await apiFetch(`/admin/users/${encodeURIComponent(userId)}/moderation`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(moderation),
+    });
+    const json = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      user?: User;
+      error?: string;
+    };
+    if (!res.ok) {
+      return { ok: false, error: json.error || 'Failed to update block status.' };
+    }
+    return { ok: true, user: json.user };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to update block status.',
+    };
   }
 }
 

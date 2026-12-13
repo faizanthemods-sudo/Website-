@@ -15,6 +15,8 @@ export interface AppUserDto {
   passwordHash: string;
   role: 'user' | 'admin';
   isTeamLeader: boolean;
+  isAccountBlocked: boolean;
+  isChatBlocked: boolean;
   referralCode: string;
   referredByCode: string | null;
   joinedViaLink: boolean;
@@ -78,6 +80,8 @@ export function mapUserRow(r: RowDataPacket): AppUserDto {
     passwordHash: '', // Never expose password hashes to clients
     role: r.role === 'admin' ? 'admin' : 'user',
     isTeamLeader: Boolean(r.is_team_leader),
+    isAccountBlocked: Boolean(r.is_account_blocked),
+    isChatBlocked: Boolean(r.is_chat_blocked),
     referralCode: String(r.referral_code),
     referredByCode: r.referred_by_code ? String(r.referred_by_code) : null,
     joinedViaLink: Boolean(r.joined_via_link),
@@ -323,6 +327,7 @@ export function mapChatRow(r: RowDataPacket, usersById?: Map<string, AppUserDto>
     senderName: String(r.sender_name || 'User'),
     text: String(r.text || ''),
     imageUrl: r.image_url ? String(r.image_url) : undefined,
+    seenByRecipient: Boolean(r.seen_by_recipient),
     createdAt: toIsoString(r.created_at),
   };
 }
@@ -482,10 +487,14 @@ async function upsertUserAndProfile(conn: PoolConnection, u: Record<string, unkn
   const existingHash = existingRow[0]?.password_hash ? String(existingRow[0].password_hash) : '';
   const finalHash = preservePassword && existingHash ? existingHash : String(u.passwordHash || existingHash || '');
 
+  const isAccountBlockedVal = u.role === 'admin' ? 0 : u.isAccountBlocked ? 1 : 0;
+  const isChatBlockedVal = u.role === 'admin' ? 0 : u.isChatBlocked ? 1 : 0;
+
   if (existingRow.length > 0) {
     await conn.query(
       `UPDATE users SET
         name = ?, phone = ?, password_hash = ?, role = ?, is_team_leader = ?,
+        is_account_blocked = ?, is_chat_blocked = ?,
         referral_code = ?, referred_by_code = ?, joined_via_link = ?,
         balance = ?, total_invested = ?, total_earned = ?, total_withdrawn = ?,
         referral_commission_earned = ?, task_reward_earned = ?
@@ -496,6 +505,8 @@ async function upsertUserAndProfile(conn: PoolConnection, u: Record<string, unkn
         finalHash,
         u.role === 'admin' ? 'admin' : 'user',
         u.isTeamLeader ? 1 : 0,
+        isAccountBlockedVal,
+        isChatBlockedVal,
         String(u.referralCode),
         u.referredByCode ? String(u.referredByCode) : null,
         u.joinedViaLink ? 1 : 0,
@@ -511,10 +522,11 @@ async function upsertUserAndProfile(conn: PoolConnection, u: Record<string, unkn
   } else {
     await conn.query(
       `INSERT INTO users (
-        id, name, phone, password_hash, role, is_team_leader, referral_code, referred_by_code,
+        id, name, phone, password_hash, role, is_team_leader,
+        is_account_blocked, is_chat_blocked, referral_code, referred_by_code,
         joined_via_link, balance, total_invested, total_earned, total_withdrawn,
         referral_commission_earned, task_reward_earned, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         String(u.name),
@@ -522,6 +534,8 @@ async function upsertUserAndProfile(conn: PoolConnection, u: Record<string, unkn
         finalHash,
         u.role === 'admin' ? 'admin' : 'user',
         u.isTeamLeader ? 1 : 0,
+        isAccountBlockedVal,
+        isChatBlockedVal,
         String(u.referralCode),
         u.referredByCode ? String(u.referredByCode) : null,
         u.joinedViaLink ? 1 : 0,
@@ -1181,9 +1195,10 @@ export async function persistStateMutation(
       }
     }
 
-    // Chat messages authored by authUser
-    for (const c of chatRelayQueue) {
-      if (String(c.threadUserId) !== uid || c.senderRole !== 'user') continue;
+    // Chat messages authored by authUser (skip if user is chat-blocked)
+    if (!authUser.isChatBlocked) {
+      for (const c of chatRelayQueue) {
+        if (String(c.threadUserId) !== uid || c.senderRole !== 'user') continue;
       await conn.query(
         `INSERT IGNORE INTO chat_messages (
           id, thread_user_id, thread_user_name, sender_role, sender_name, text, image_url, seen_by_recipient, created_at
@@ -1198,6 +1213,7 @@ export async function persistStateMutation(
           toMysqlDatetime(String(c.createdAt)),
         ]
       );
+      }
     }
   });
 }

@@ -6,10 +6,18 @@ import {
   consumeRelayMessagesForUser,
   generateId,
   getUnreadCountForUser,
+  getUnreadMessagesForUser,
+  getUserNotifiedMessageIds,
   loadUserChatArchive,
+  markUserChatRead,
+  markUserMessagesNotified,
   saveUserChatArchive,
 } from '../lib/store';
-import { fetchThreadChatMessages, sendChatMessageDirectly } from '../lib/api';
+import {
+  fetchThreadChatMessages,
+  markThreadChatReadApi,
+  sendChatMessageDirectly,
+} from '../lib/api';
 import type { AppDatabase, AppTab, ChatMessage, ScreenPreferences, User } from '../types';
 import {
   MalikaLogoImage,
@@ -36,27 +44,39 @@ export const ChatNotificationToast: React.FC<ChatNotificationToastProps> = ({
   isChatActive,
   onOpenLiveChat,
 }) => {
-  const lastSeenRelayIdsRef = useRef<Set<string>>(new Set());
-
   useEffect(() => {
-    const incoming = db.chatRelayQueue.filter(
-      (m) => m.threadUserId === currentUser.id && m.senderRole === 'admin'
-    );
-    if (!isChatActive && incoming.length > 0) {
-      const latest = incoming[incoming.length - 1];
-      if (!lastSeenRelayIdsRef.current.has(latest.id)) {
-        lastSeenRelayIdsRef.current.add(latest.id);
-        showToast({
-          type: 'chat',
-          title: 'Malika Support · New Reply',
-          message: latest.text || 'Sent an image attachment',
-          actionLabel: 'Open Chat',
-          onAction: onOpenLiveChat,
-          durationMs: 5500,
-        });
-      }
+    const unreadIncoming = getUnreadMessagesForUser(db, currentUser.id);
+    if (unreadIncoming.length === 0) return;
+
+    const unreadIds = unreadIncoming.map((m) => m.id);
+    if (isChatActive) {
+      // User is already inside Live Chat: mark read & notified immediately so toast never fires
+      const latestMs = unreadIncoming.reduce(
+        (max, m) => Math.max(max, new Date(m.createdAt).getTime() || 0),
+        Date.now()
+      );
+      markUserChatRead(currentUser.id, latestMs, unreadIds);
+      return;
     }
-  }, [db.chatRelayQueue, currentUser.id, isChatActive, onOpenLiveChat]);
+
+    const alreadyNotified = getUserNotifiedMessageIds(currentUser.id);
+    const unnotified = unreadIncoming.filter((m) => !alreadyNotified.has(m.id));
+    if (unnotified.length > 0) {
+      markUserMessagesNotified(
+        currentUser.id,
+        unnotified.map((m) => m.id)
+      );
+      const latest = unnotified[unnotified.length - 1];
+      showToast({
+        type: 'chat',
+        title: 'Malika Support · New Reply',
+        message: latest.text || 'Sent an image attachment',
+        actionLabel: 'Open Chat',
+        onAction: onOpenLiveChat,
+        durationMs: 5500,
+      });
+    }
+  }, [db, currentUser.id, isChatActive, onOpenLiveChat]);
 
   return null;
 };
@@ -383,6 +403,7 @@ interface LiveChatPageProps {
   db: AppDatabase;
   currentUser: User;
   onUpdateDb: (next: AppDatabase) => void;
+  onMarkThreadReadLocal?: (userId: string) => void;
   onBack: () => void;
 }
 
@@ -397,6 +418,7 @@ export const LiveChatPage: React.FC<LiveChatPageProps> = ({
   db,
   currentUser,
   onUpdateDb,
+  onMarkThreadReadLocal,
   onBack,
 }) => {
   const [messages, setMessages] = useState<ChatMessage[]>(() =>
@@ -406,9 +428,12 @@ export const LiveChatPage: React.FC<LiveChatPageProps> = ({
   const [uploadingImg, setUploadingImg] = useState(false);
   const [uploadError, setUploadError] = useState('');
   const [selectedPhotoPreview, setSelectedPhotoPreview] = useState<string | null>(null);
+  const [serverChatBlocked, setServerChatBlocked] = useState(false);
 
+  const isChatBlocked = Boolean(currentUser.isChatBlocked || serverChatBlocked);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const lastReadSyncKeyRef = useRef<string>('');
 
   // Dynamic visualViewport tracker for mobile soft keyboard
   const [vpHeight, setVpHeight] = useState<number>(() =>
@@ -459,39 +484,65 @@ export const LiveChatPage: React.FC<LiveChatPageProps> = ({
     };
   }, []);
 
-  // Consume any newly received messages in local state
+  // Merge any incoming/synced messages from app state into user's localStorage chat archive & mark read
   useEffect(() => {
-    const { db: nextDb, archive, newlyReceived } = consumeRelayMessagesForUser(
-      db,
-      currentUser.id
-    );
+    const { archive } = consumeRelayMessagesForUser(db, currentUser.id);
     setMessages(archive);
-    if (newlyReceived.length > 0 || nextDb !== db) {
-      onUpdateDb(nextDb);
-    }
-  }, [db, currentUser.id, onUpdateDb]);
+    const adminIds = archive.filter((m) => m.senderRole === 'admin').map((m) => m.id);
+    const latestMs = archive.reduce(
+      (max, m) => Math.max(max, new Date(m.createdAt).getTime() || 0),
+      Date.now()
+    );
+    markUserChatRead(currentUser.id, latestMs, adminIds);
 
-  // Active polling every 2.5s to pull real-time messages from Supabase
+    const hasServerUnread = archive.some((m) => m.senderRole === 'admin' && !m.seenByRecipient);
+    const syncKey = `${currentUser.id}:${adminIds.length}:${adminIds[adminIds.length - 1] || ''}`;
+    if (hasServerUnread && lastReadSyncKeyRef.current !== syncKey) {
+      lastReadSyncKeyRef.current = syncKey;
+      onMarkThreadReadLocal?.(currentUser.id);
+      void markThreadChatReadApi();
+    } else if (adminIds.length > 0 && lastReadSyncKeyRef.current === '') {
+      lastReadSyncKeyRef.current = syncKey;
+      onMarkThreadReadLocal?.(currentUser.id);
+      void markThreadChatReadApi();
+    }
+  }, [db, currentUser.id, onMarkThreadReadLocal]);
+
+  // Active polling every 2.5s to pull real-time full thread (both user + admin messages) from MySQL
   useEffect(() => {
     let active = true;
 
     const pullRemoteChat = async () => {
       const remoteMsgs = await fetchThreadChatMessages(currentUser.id);
-      if (!active) return;
+      if (!active || remoteMsgs.length === 0) return;
+
       const currentArchive = loadUserChatArchive(currentUser.id);
       const existingIds = new Set(currentArchive.map((m) => m.id));
+      const missingMsgs = remoteMsgs.filter((m) => !existingIds.has(m.id));
+      const adminIds = remoteMsgs.filter((m) => m.senderRole === 'admin').map((m) => m.id);
 
-      const newFromAdmin = remoteMsgs.filter(
-        (m) => m.senderRole === 'admin' && !existingIds.has(m.id)
-      );
-
-      if (newFromAdmin.length > 0) {
-        const merged = [...currentArchive, ...newFromAdmin].sort(
+      if (missingMsgs.length > 0) {
+        const merged = [...currentArchive, ...missingMsgs].sort(
           (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
         );
         saveUserChatArchive(currentUser.id, merged);
         setMessages(merged);
+        const latestMs = merged.reduce(
+          (max, m) => Math.max(max, new Date(m.createdAt).getTime() || 0),
+          Date.now()
+        );
+        markUserChatRead(currentUser.id, latestMs, adminIds);
+        onMarkThreadReadLocal?.(currentUser.id);
+        void markThreadChatReadApi();
         scrollToBottom();
+      } else if (remoteMsgs.some((m) => m.senderRole === 'admin' && !m.seenByRecipient)) {
+        const latestMs = remoteMsgs.reduce(
+          (max, m) => Math.max(max, new Date(m.createdAt).getTime() || 0),
+          Date.now()
+        );
+        markUserChatRead(currentUser.id, latestMs, adminIds);
+        onMarkThreadReadLocal?.(currentUser.id);
+        void markThreadChatReadApi();
       }
     };
 
@@ -501,7 +552,7 @@ export const LiveChatPage: React.FC<LiveChatPageProps> = ({
       active = false;
       window.clearInterval(timer);
     };
-  }, [currentUser.id]);
+  }, [currentUser.id, onMarkThreadReadLocal]);
 
   const scrollToBottom = () => {
     if (!scrollRef.current) return;
@@ -523,6 +574,14 @@ export const LiveChatPage: React.FC<LiveChatPageProps> = ({
   };
 
   const sendMessage = async (payload: { text?: string; imageUrl?: string }) => {
+    if (isChatBlocked) {
+      showToast({
+        type: 'error',
+        title: 'Chat Blocked',
+        message: 'Your live chat access has been blocked by Admin.',
+      });
+      return;
+    }
     const cleanText = (payload.text || '').trim();
     if (!cleanText && !payload.imageUrl) return;
 
@@ -551,11 +610,23 @@ export const LiveChatPage: React.FC<LiveChatPageProps> = ({
       chatRelayQueue: [...db.chatRelayQueue, msg],
     });
 
-    // 3. Immediately send directly to server / Supabase
-    void sendChatMessageDirectly(msg);
+    // 3. Immediately send directly to MySQL server
+    const res = await sendChatMessageDirectly(msg);
+    if (!res.ok && res.code === 'CHAT_BLOCKED') {
+      setServerChatBlocked(true);
+      const rolledBack = loadUserChatArchive(currentUser.id).filter((m) => m.id !== msg.id);
+      saveUserChatArchive(currentUser.id, rolledBack);
+      setMessages(rolledBack);
+      showToast({
+        type: 'error',
+        title: 'Chat Blocked',
+        message: res.error || 'Your live chat access has been blocked by Admin.',
+      });
+    }
   };
 
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (isChatBlocked) return;
     const file = e.target.files?.[0];
     if (!file) return;
     setUploadError('');
@@ -657,24 +728,26 @@ export const LiveChatPage: React.FC<LiveChatPageProps> = ({
               Our finance desk is available 24/7. Ask questions about deposits, withdrawals, or plan earnings.
             </p>
 
-            {/* Quick Inquiry Chips */}
-            <div className="mt-5 w-full max-w-md space-y-2">
-              <span className="block text-[11px] font-bold text-purple-300 uppercase tracking-wider">
-                Quick Inquiries:
-              </span>
-              <div className="flex flex-wrap gap-2 justify-center">
-                {QUICK_INQUIRIES.map((chip) => (
-                  <button
-                    key={chip}
-                    type="button"
-                    onClick={() => void sendMessage({ text: chip })}
-                    className="px-3.5 py-2 rounded-xl bg-[#220745] hover:bg-[#320C65] border border-[#FDE68A]/35 text-xs font-semibold text-[#FDE68A] transition-colors cursor-pointer"
-                  >
-                    {chip}
-                  </button>
-                ))}
+            {/* Quick Inquiry Chips (hidden when chat is blocked) */}
+            {!isChatBlocked && (
+              <div className="mt-5 w-full max-w-md space-y-2">
+                <span className="block text-[11px] font-bold text-purple-300 uppercase tracking-wider">
+                  Quick Inquiries:
+                </span>
+                <div className="flex flex-wrap gap-2 justify-center">
+                  {QUICK_INQUIRIES.map((chip) => (
+                    <button
+                      key={chip}
+                      type="button"
+                      onClick={() => void sendMessage({ text: chip })}
+                      className="px-3.5 py-2 rounded-xl bg-[#220745] hover:bg-[#320C65] border border-[#FDE68A]/35 text-xs font-semibold text-[#FDE68A] transition-colors cursor-pointer"
+                    >
+                      {chip}
+                    </button>
+                  ))}
+                </div>
               </div>
-            </div>
+            )}
           </div>
         ) : (
           messages.map((m) => {
@@ -754,49 +827,63 @@ export const LiveChatPage: React.FC<LiveChatPageProps> = ({
         </div>
       )}
 
-      {/* Input Composer Bar (Stays strictly anchored above mobile virtual keyboard) */}
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          void sendMessage({ text });
-        }}
-        className="px-3 sm:px-6 py-3 bg-[#1C053B] border-t border-[#FDE68A]/35 shrink-0 shadow-2xl"
-      >
-        <div className="max-w-3xl mx-auto flex items-center gap-2 sm:gap-3">
-          <label
-            title="Attach Screenshot"
-            className="w-12 h-12 rounded-2xl bg-[#280852] hover:bg-[#360C6E] border border-[#FDE68A]/40 text-[#FDE68A] flex items-center justify-center cursor-pointer shrink-0 transition-colors shadow-inner"
-          >
-            <RoyalSvg kind="upload" className="w-5 h-5" />
-            <input
-              type="file"
-              accept="image/*"
-              disabled={uploadingImg}
-              onChange={handleImageUpload}
-              className="hidden"
-            />
-          </label>
-
-          <input
-            ref={inputRef}
-            type="text"
-            value={text}
-            onFocus={handleInputFocus}
-            onChange={(e) => setText(e.target.value)}
-            placeholder={uploadingImg ? 'Uploading image...' : 'Type a message to Admin...'}
-            className="flex-1 h-12 px-4 rounded-2xl royal-gaming-input text-sm text-white placeholder-purple-200/50"
-          />
-
-          <button
-            type="submit"
-            disabled={!text.trim()}
-            className="w-12 h-12 rounded-2xl royal-sheen-btn royal-btn-gold flex items-center justify-center disabled:opacity-45 cursor-pointer shrink-0 shadow-md text-[#1E073B]"
-            aria-label="Send message"
-          >
-            <RoyalSvg kind="send" className="w-5 h-5" />
-          </button>
+      {/* Input Composer Bar (or Locked Banner when Chat Blocked by Admin) */}
+      {isChatBlocked ? (
+        <div className="px-4 sm:px-6 py-3.5 bg-[#2A061A] border-t border-rose-400/50 shrink-0 shadow-2xl">
+          <div className="max-w-3xl mx-auto flex items-center justify-center gap-3 text-center">
+            <RoyalSvg kind="lock" className="w-5 h-5 text-rose-300 shrink-0" />
+            <div className="text-xs sm:text-sm text-rose-100 font-semibold">
+              <span>Your live chat has been blocked by Admin. You cannot send messages.</span>
+              <span className="block font-urdu text-xs text-amber-200/90 mt-0.5" dir="rtl">
+                ایڈمن نے آپ کی لائیو چیٹ بلاک کر دی ہے۔ اب آپ میسج نہیں بھیج سکتے۔
+              </span>
+            </div>
+          </div>
         </div>
-      </form>
+      ) : (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void sendMessage({ text });
+          }}
+          className="px-3 sm:px-6 py-3 bg-[#1C053B] border-t border-[#FDE68A]/35 shrink-0 shadow-2xl"
+        >
+          <div className="max-w-3xl mx-auto flex items-center gap-2 sm:gap-3">
+            <label
+              title="Attach Screenshot"
+              className="w-12 h-12 rounded-2xl bg-[#280852] hover:bg-[#360C6E] border border-[#FDE68A]/40 text-[#FDE68A] flex items-center justify-center cursor-pointer shrink-0 transition-colors shadow-inner"
+            >
+              <RoyalSvg kind="upload" className="w-5 h-5" />
+              <input
+                type="file"
+                accept="image/*"
+                disabled={uploadingImg}
+                onChange={handleImageUpload}
+                className="hidden"
+              />
+            </label>
+
+            <input
+              ref={inputRef}
+              type="text"
+              value={text}
+              onFocus={handleInputFocus}
+              onChange={(e) => setText(e.target.value)}
+              placeholder={uploadingImg ? 'Uploading image...' : 'Type a message to Admin...'}
+              className="flex-1 h-12 px-4 rounded-2xl royal-gaming-input text-sm text-white placeholder-purple-200/50"
+            />
+
+            <button
+              type="submit"
+              disabled={!text.trim()}
+              className="w-12 h-12 rounded-2xl royal-sheen-btn royal-btn-gold flex items-center justify-center disabled:opacity-45 cursor-pointer shrink-0 shadow-md text-[#1E073B]"
+              aria-label="Send message"
+            >
+              <RoyalSvg kind="send" className="w-5 h-5" />
+            </button>
+          </div>
+        </form>
+      )}
     </div>
   );
 };
