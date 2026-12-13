@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { AI_ICONS } from '../lib/assets';
 import { getCachedAssetSrc } from '../lib/assetCache';
@@ -16,6 +17,7 @@ import {
 } from '../lib/store';
 import {
   deleteProofFromSupabase,
+  fetchThreadChatMessages,
   getSupabaseDiagnostics,
   isSupabaseConfigured,
   sendChatMessageDirectly,
@@ -30,7 +32,13 @@ import type {
   PromoCode,
   User,
 } from '../types';
-import { MalikaLogoImage, PaymentMethodBrandIcon, RoyalSvg } from './RoyalIcons';
+import {
+  DEFAULT_PLAN_POSTER_URL,
+  MalikaLogoImage,
+  PaymentMethodBrandIcon,
+  ResilientImage,
+  RoyalSvg,
+} from './RoyalIcons';
 import { showToast } from './ToastPortal';
 
 interface AdminPanelProps {
@@ -102,16 +110,34 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [pmName, setPmName] = useState('');
   const [pmNumber, setPmNumber] = useState('');
   const [pmHolder, setPmHolder] = useState('');
-  const [pmLogo, setPmLogo] = useState<string>(AI_ICONS.recharge);
+  const [pmLogo, setPmLogo] = useState<string>('');
   const [pmAvailable, setPmAvailable] = useState(true);
   const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [uploadingMethodId, setUploadingMethodId] = useState<string | null>(null);
 
   const [proofRewards, setProofRewards] = useState<Record<string, number>>({});
   const [deletingProofId, setDeletingProofId] = useState<string | null>(null);
+  const [usersSubView, setUsersSubView] = useState<'list' | 'lookup'>('list');
   const [userSearch, setUserSearch] = useState('');
+  const deferredUserSearch = useDeferredValue(userSearch);
+  const [usersPage, setUsersPage] = useState(1);
+  const [teamLookupPhone, setTeamLookupPhone] = useState('');
   const [inspectedUser, setInspectedUser] = useState<User | null>(null);
-  const [balanceAdjustUser, setBalanceAdjustUser] = useState<User | null>(null);
-  const [balanceAdjustAmount, setBalanceAdjustAmount] = useState('');
+  const [balanceModal, setBalanceModal] = useState<{
+    user: User;
+    mode: 'plus' | 'cut';
+  } | null>(null);
+  const [balanceAmountInput, setBalanceAmountInput] = useState('');
+  const [editUserModal, setEditUserModal] = useState<User | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editPhone, setEditPhone] = useState('');
+  const [editRefCode, setEditRefCode] = useState('');
+  const [editReferredBy, setEditReferredBy] = useState('');
+  const [editIsLeader, setEditIsLeader] = useState(false);
+  const [posterUrlInput, setPosterUrlInput] = useState(
+    db.settings.planListPosterUrl || DEFAULT_PLAN_POSTER_URL
+  );
+  const [uploadingPoster, setUploadingPoster] = useState(false);
   const [previewLightboxUrl, setPreviewLightboxUrl] = useState<string | null>(null);
   const [depositTab, setDepositTab] = useState<'pending' | 'approved' | 'rejected'>('pending');
   const [withdrawalTab, setWithdrawalTab] = useState<'pending' | 'approved' | 'rejected'>('pending');
@@ -157,10 +183,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setApPhoneInput('');
   };
 
-  // Admin Live Chat state
-  const [selectedChatUserId, setSelectedChatUserId] = useState<string>(
-    db.users.find((u) => u.role === 'user')?.id || ''
-  );
+  // Admin Live Chat state (starts on All Chats inbox list)
+  const [selectedChatUserId, setSelectedChatUserId] = useState<string>('');
+  const [chatSearch, setChatSearch] = useState('');
   const [adminArchiveMap, setAdminArchiveMap] = useState<Record<string, ChatMessage[]>>(() =>
     loadAdminChatArchive()
   );
@@ -172,6 +197,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   useEffect(() => {
     setSettingsForm(db.settings);
     setRulesText(db.settings.withdrawalRules.join('\n'));
+    setPosterUrlInput(db.settings.planListPosterUrl || DEFAULT_PLAN_POSTER_URL);
   }, [db.settings]);
 
   const diagnostics = getSupabaseDiagnostics();
@@ -218,9 +244,45 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   }, [section, selectedChatUserId, db, onUpdateDb]);
 
   useEffect(() => {
-    if (section !== 'chat' || !adminChatScrollRef.current) return;
+    if (section !== 'chat' || !selectedChatUserId) return;
+    let active = true;
+    const loadRemoteThread = async () => {
+      const remoteMsgs = await fetchThreadChatMessages(selectedChatUserId);
+      if (!active || remoteMsgs.length === 0) return;
+      const currentMap = { ...loadAdminChatArchive() };
+      const existing = currentMap[selectedChatUserId] || [];
+      const existingIds = new Set(existing.map((m) => m.id));
+      const missing = remoteMsgs.filter((m) => !existingIds.has(m.id));
+      if (missing.length > 0) {
+        const merged = [...existing, ...missing].sort(
+          (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+        );
+        currentMap[selectedChatUserId] = merged;
+        saveAdminChatArchive(currentMap);
+        setAdminArchiveMap(currentMap);
+      }
+    };
+    void loadRemoteThread();
+    const timer = window.setInterval(loadRemoteThread, 3500);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [section, selectedChatUserId]);
+
+  useEffect(() => {
+    if (section !== 'chat' || !selectedChatUserId || !adminChatScrollRef.current) return;
     adminChatScrollRef.current.scrollTop = adminChatScrollRef.current.scrollHeight;
-  }, [section, selectedChatUserId, adminArchiveMap]);
+  }, [section, selectedChatUserId, adminArchiveMap, db.chatRelayQueue]);
+
+  useEffect(() => {
+    setUsersPage(1);
+  }, [deferredUserSearch]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+  }, [section, usersSubView, usersPage, selectedChatUserId]);
 
   const flashNotice = (msg: string) => {
     setNotice(msg);
@@ -246,14 +308,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     };
 
     if (approve) {
-      const plan = db.plans.find((p) => p.id === dep.planId);
-      if (plan) {
-        nextDb = activateUserPlan(nextDb, {
-          userId: dep.userId,
-          plan,
-          activatedByAdmin: false,
-        });
-      }
+      const catalogPlan = db.plans.find((p) => p.id === dep.planId);
+      const effectivePlan: InvestmentPlan = catalogPlan || {
+        id: dep.planId,
+        name: dep.planName,
+        price: dep.amount,
+        dailyProfit: Math.max(1, Math.round(dep.amount * 0.2)),
+        durationDays: 50,
+        neverExpire: false,
+        firstIncomeMode: 'instant',
+        description: dep.planName,
+        isActive: true,
+        createdAt: dep.createdAt,
+      };
+      nextDb = activateUserPlan(nextDb, {
+        userId: dep.userId,
+        plan: effectivePlan,
+        investedAmountOverride: dep.amount,
+        activatedByAdmin: false,
+      });
       nextDb = {
         ...nextDb,
         transactions: [
@@ -614,7 +687,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const newMethod: PaymentMethod = {
       id: generateId(),
       name: pmName.trim(),
-      logoUrl: pmLogo || AI_ICONS.recharge,
+      logoUrl: pmLogo.trim(),
       accountNumber: pmNumber.trim(),
       holderName: pmHolder.trim(),
       isAvailable: pmAvailable,
@@ -624,7 +697,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setPmName('');
     setPmNumber('');
     setPmHolder('');
+    setPmLogo('');
     flashNotice(`Added payment method "${newMethod.name}".`);
+  };
+
+  const handleUpdateMethodLogo = async (
+    methodId: string,
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingMethodId(methodId);
+    try {
+      const { url } = await uploadImageToImgBB(file, db.settings.imgbbApiKey);
+      onUpdateDb({
+        ...db,
+        paymentMethods: db.paymentMethods.map((item) =>
+          item.id === methodId ? { ...item, logoUrl: url } : item
+        ),
+      });
+      flashNotice('Updated gateway logo image.');
+    } finally {
+      setUploadingMethodId(null);
+      e.target.value = '';
+    }
   };
 
   const handleSaveSettings = (e: React.FormEvent) => {
@@ -688,16 +784,124 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  const nonAdminUsers = db.users.filter((u) => u.role !== 'admin');
-  const filteredUsers = nonAdminUsers.filter((u) => {
-    const q = userSearch.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      u.name.toLowerCase().includes(q) ||
-      u.phone.toLowerCase().includes(q) ||
-      u.referralCode.toLowerCase().includes(q)
-    );
-  });
+  const nonAdminUsers = useMemo(
+    () => db.users.filter((u) => u.role !== 'admin'),
+    [db.users]
+  );
+
+  const indexedUsers = useMemo(
+    () =>
+      nonAdminUsers.map((u) => ({
+        user: u,
+        nameLower: u.name.toLowerCase(),
+        phoneLower: u.phone.toLowerCase(),
+        phoneDigits: normalizePhone(u.phone).toLowerCase(),
+        codeLower: u.referralCode.toLowerCase(),
+      })),
+    [nonAdminUsers]
+  );
+
+  const filteredUsers = useMemo(() => {
+    const raw = deferredUserSearch.trim().toLowerCase();
+    if (!raw) return nonAdminUsers;
+    const rawDigits = normalizePhone(raw).toLowerCase();
+    return indexedUsers
+      .filter(
+        (entry) =>
+          entry.nameLower.includes(raw) ||
+          entry.phoneLower.includes(raw) ||
+          (rawDigits.length > 0 && entry.phoneDigits.includes(rawDigits)) ||
+          entry.codeLower.includes(raw)
+      )
+      .map((entry) => entry.user);
+  }, [deferredUserSearch, indexedUsers, nonAdminUsers]);
+
+  const USERS_PER_PAGE = 10;
+  const totalUserPages = Math.max(1, Math.ceil(filteredUsers.length / USERS_PER_PAGE));
+  const safeUsersPage = Math.min(usersPage, totalUserPages);
+  const paginatedUsers = useMemo(
+    () =>
+      filteredUsers.slice(
+        (safeUsersPage - 1) * USERS_PER_PAGE,
+        safeUsersPage * USERS_PER_PAGE
+      ),
+    [filteredUsers, safeUsersPage]
+  );
+
+  // Build All Chats inbox threads (only users with messages by default; newest message on TOP)
+  const chatInboxThreads = useMemo(() => {
+    const userMap = new Map<string, User>();
+    nonAdminUsers.forEach((u) => userMap.set(u.id, u));
+
+    const threadIds = new Set<string>();
+    Object.keys(adminArchiveMap).forEach((uid) => {
+      if ((adminArchiveMap[uid] || []).length > 0) {
+        threadIds.add(uid);
+      }
+    });
+    db.chatRelayQueue.forEach((m) => {
+      if (m.threadUserId) threadIds.add(m.threadUserId);
+    });
+
+    const q = chatSearch.trim().toLowerCase();
+    const qDigits = normalizePhone(q).toLowerCase();
+
+    // When searching, allow matching any registered user too
+    if (q) {
+      nonAdminUsers.forEach((u) => {
+        const matches =
+          u.name.toLowerCase().includes(q) ||
+          u.phone.toLowerCase().includes(q) ||
+          (qDigits.length > 0 && normalizePhone(u.phone).toLowerCase().includes(qDigits));
+        if (matches) threadIds.add(u.id);
+      });
+    }
+
+    const items = Array.from(threadIds)
+      .map((uid) => {
+        const userObj = userMap.get(uid);
+        const archived = adminArchiveMap[uid] || [];
+        const queued = db.chatRelayQueue.filter((m) => m.threadUserId === uid);
+        const mergedMap = new Map<string, ChatMessage>();
+        archived.forEach((m) => mergedMap.set(m.id, m));
+        queued.forEach((m) => mergedMap.set(m.id, m));
+        const messages = Array.from(mergedMap.values()).sort(
+          (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+        );
+        const unreadCount = queued.filter((m) => m.senderRole === 'user').length;
+        const lastMsg = messages[messages.length - 1] || null;
+        const lastMsgTime = lastMsg ? new Date(lastMsg.createdAt).getTime() : 0;
+
+        const displayName = userObj?.name || lastMsg?.threadUserName || 'Investor';
+        const displayPhone = userObj?.phone || '';
+
+        return {
+          userId: uid,
+          user: userObj || null,
+          displayName,
+          displayPhone,
+          messages,
+          unreadCount,
+          lastMsg,
+          lastMsgTime,
+        };
+      })
+      .filter((t) => {
+        if (!q) return t.messages.length > 0;
+        return (
+          t.displayName.toLowerCase().includes(q) ||
+          t.displayPhone.toLowerCase().includes(q) ||
+          (qDigits.length > 0 && normalizePhone(t.displayPhone).toLowerCase().includes(qDigits))
+        );
+      });
+
+    items.sort((a, b) => {
+      if (b.lastMsgTime !== a.lastMsgTime) return b.lastMsgTime - a.lastMsgTime;
+      return b.unreadCount - a.unreadCount;
+    });
+
+    return items;
+  }, [nonAdminUsers, adminArchiveMap, db.chatRelayQueue, chatSearch]);
 
   const navItems: { id: AdminSection; label: string; badge?: number }[] = [
     { id: 'overview', label: 'Overview' },
@@ -716,33 +920,73 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     },
     { id: 'promos', label: 'Promo Codes', badge: promoCodes.length },
     { id: 'methods', label: 'Payment Methods' },
-    { id: 'users', label: 'Users & Leaders' },
+    { id: 'users', label: 'Users', badge: nonAdminUsers.length },
     { id: 'chat', label: 'Live Chat', badge: unreadChatCount },
     { id: 'settings', label: 'Settings & API' },
   ];
 
-  const activeThreadMessages = selectedChatUserId
-    ? adminArchiveMap[selectedChatUserId] || []
-    : [];
+  const activeThreadMessages = useMemo(() => {
+    if (!selectedChatUserId) return [];
+    const archived = adminArchiveMap[selectedChatUserId] || [];
+    const queued = db.chatRelayQueue.filter((m) => m.threadUserId === selectedChatUserId);
+    const mergedMap = new Map<string, ChatMessage>();
+    archived.forEach((m) => mergedMap.set(m.id, m));
+    queued.forEach((m) => mergedMap.set(m.id, m));
+    return Array.from(mergedMap.values()).sort(
+      (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+    );
+  }, [selectedChatUserId, adminArchiveMap, db.chatRelayQueue]);
+
+  const teamLookupTarget = teamLookupPhone.trim()
+    ? db.users.find(
+        (u) =>
+          u.role !== 'admin' &&
+          (normalizePhone(u.phone) === normalizePhone(teamLookupPhone) ||
+            u.phone.includes(teamLookupPhone.trim()))
+      )
+    : undefined;
+
+  const handleUploadPosterImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingPoster(true);
+    try {
+      const { url } = await uploadImageToImgBB(file, db.settings.imgbbApiKey);
+      setPosterUrlInput(url);
+      onUpdateDb({
+        ...db,
+        settings: { ...db.settings, planListPosterUrl: url },
+      });
+      flashNotice('Updated official Plan List Poster image.');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Poster upload failed.';
+      showToast({ type: 'error', title: 'Upload Failed', message: msg });
+    } finally {
+      setUploadingPoster(false);
+      e.target.value = '';
+    }
+  };
 
   return (
-    <div className="min-h-screen bg-[#110122] text-white p-4 sm:p-6 lg:p-8 space-y-6 relative">
-      {/* Side Menu Drawer (Hamburger Menu) */}
+    <div className="min-h-screen bg-[#110122] text-white flex flex-col admin-shell">
+      {/* Side Menu Drawer (Mobile & Tablet) */}
       <AnimatePresence>
         {isSideDrawerOpen && (
-          <div className="fixed inset-0 z-[9999] bg-black/80 backdrop-blur-sm flex">
+          <div className="fixed inset-0 z-[9999] bg-black/85 flex lg:hidden">
             <motion.div
               initial={{ x: -280, opacity: 0 }}
               animate={{ x: 0, opacity: 1 }}
               exit={{ x: -280, opacity: 0 }}
               transition={{ duration: 0.2 }}
-              className="w-72 bg-[#1B0738] border-r border-[#FDE68A]/30 p-5 flex flex-col justify-between h-full shadow-2xl"
+              className="w-72 bg-[#170430] border-r border-[#FDE68A]/30 p-4 flex flex-col justify-between h-full"
             >
               <div className="space-y-4">
-                <div className="flex items-center justify-between pb-4 border-b border-[#FDE68A]/20">
-                  <div className="flex items-center gap-3">
-                    <MalikaLogoImage className="w-10 h-10 shrink-0" />
-                    <span className="font-display font-bold text-base text-[#FDE68A]">Admin Menu</span>
+                <div className="flex items-center justify-between pb-3 border-b border-[#FDE68A]/20">
+                  <div className="flex items-center gap-2.5">
+                    <MalikaLogoImage className="w-9 h-9 shrink-0" />
+                    <span className="font-display font-bold text-base text-[#FDE68A]">
+                      Admin Menu
+                    </span>
                   </div>
                   <button
                     type="button"
@@ -753,16 +997,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   </button>
                 </div>
 
-                <nav className="space-y-1.5 overflow-y-auto max-h-[75vh]">
+                <nav className="space-y-1 overflow-y-auto max-h-[75vh]">
                   {navItems.map((item) => (
                     <button
                       key={item.id}
                       type="button"
                       onClick={() => {
+                        if (item.id === 'chat') setSelectedChatUserId('');
+                        if (item.id === 'users') {
+                          setUsersSubView('list');
+                          setUsersPage(1);
+                        }
                         setSection(item.id);
                         setIsSideDrawerOpen(false);
                       }}
-                      className={`w-full px-4 py-3 rounded-xl text-xs font-bold flex items-center justify-between transition-all cursor-pointer ${
+                      className={`w-full px-3.5 py-2.5 rounded-xl text-xs font-bold flex items-center justify-between transition-colors cursor-pointer ${
                         section === item.id
                           ? 'royal-btn-gold text-[#1E0B36]'
                           : 'text-purple-200 hover:bg-white/10 hover:text-white'
@@ -779,93 +1028,124 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </nav>
               </div>
 
-              <div className="pt-4 border-t border-[#FDE68A]/20">
-                <button
-                  type="button"
-                  onClick={onExitAdmin}
-                  className="w-full h-11 rounded-xl bg-red-600/20 border border-red-400/40 text-red-200 text-xs font-bold hover:bg-red-600/30 cursor-pointer"
-                >
-                  Back to Main Website
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={onExitAdmin}
+                className="w-full h-10 rounded-xl bg-red-600/20 border border-red-400/40 text-red-200 text-xs font-bold hover:bg-red-600/30 cursor-pointer"
+              >
+                Back to Main Website
+              </button>
             </motion.div>
             <div className="flex-1" onClick={() => setIsSideDrawerOpen(false)} />
           </div>
         )}
       </AnimatePresence>
 
-      {/* Full-Screen Admin Header with Hamburger & Back to Main Website button */}
-      <div className="royal-velvet-card rounded-3xl p-4 sm:p-6 text-white flex items-center justify-between gap-4 border border-[#FDE68A]/40 shadow-xl">
-        <div className="flex items-center gap-3.5">
+      {/* Clean Full-Screen Sticky Top Header */}
+      <header className="sticky top-0 z-40 h-16 px-4 sm:px-6 bg-[#170430] border-b border-[#FDE68A]/30 flex items-center justify-between gap-3 shrink-0">
+        <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
             onClick={() => setIsSideDrawerOpen(true)}
-            className="w-11 h-11 rounded-2xl bg-[#280A52] border border-[#FDE68A]/40 text-[#FDE68A] hover:bg-[#340F6A] flex items-center justify-center cursor-pointer shadow-md shrink-0"
+            className="lg:hidden w-10 h-10 rounded-xl bg-[#280A52] border border-[#FDE68A]/40 text-[#FDE68A] flex items-center justify-center cursor-pointer shrink-0"
             aria-label="Open Admin Menu"
           >
-            <svg viewBox="0 0 24 24" fill="none" className="w-6 h-6" stroke="currentColor" strokeWidth="2">
+            <svg viewBox="0 0 24 24" fill="none" className="w-5 h-5" stroke="currentColor" strokeWidth="2">
               <path strokeLinecap="round" strokeLinejoin="round" d="M4 6h16M4 12h16M4 18h16" />
             </svg>
           </button>
-          <div className="flex items-center gap-3">
-            <MalikaLogoImage className="w-12 h-12 shrink-0 hidden sm:block" />
-            <div>
-              <h1 className="font-display text-lg sm:text-2xl font-bold text-[#FDE68A]">
-                Admin Command Center
-              </h1>
-              <p className="text-xs text-purple-100 hidden sm:block">
-                Full control over deposits, withdrawals, proofs, plans, and platform settings
-              </p>
-            </div>
+          <MalikaLogoImage className="w-9 h-9 shrink-0" />
+          <div className="min-w-0">
+            <h1 className="font-display text-base sm:text-lg font-bold text-[#FDE68A] truncate">
+              Admin Command Center
+            </h1>
+            <p className="text-[11px] text-purple-200/80 hidden sm:block truncate">
+              Manage deposits, withdrawals, users, plans &amp; platform configuration
+            </p>
           </div>
         </div>
 
         <button
           type="button"
           onClick={onExitAdmin}
-          className="h-11 px-5 rounded-xl royal-btn-gold text-xs font-extrabold cursor-pointer whitespace-nowrap shadow-md transition-transform active:scale-95"
+          className="h-10 px-4 rounded-xl royal-btn-gold text-xs font-extrabold cursor-pointer whitespace-nowrap shrink-0"
         >
           Back to Main Website
         </button>
-      </div>
+      </header>
 
-      {/* Supabase Permission Warning Banner if 42501 detected on Supabase DB */}
-      {diagnostics.permissionDenied && (
-        <div className="rounded-3xl bg-amber-500/15 border border-amber-400/60 p-5 space-y-3">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <h2 className="font-display font-bold text-sm text-[#FDE68A]">
-                Supabase Table Permissions Required (Code 42501)
-              </h2>
-              <p className="text-xs text-purple-100 mt-0.5">
-                Run this SQL once in Supabase SQL Editor if table reads/writes return permission denied:
-              </p>
+      <div className="flex flex-1 min-h-0">
+        {/* Persistent Clean Desktop Sidebar */}
+        <aside className="hidden lg:flex w-60 shrink-0 flex-col justify-between bg-[#15032D] border-r border-[#FDE68A]/20 p-3">
+          <nav className="space-y-1 sticky top-20">
+            {navItems.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  if (item.id === 'chat') setSelectedChatUserId('');
+                  if (item.id === 'users') {
+                    setUsersSubView('list');
+                    setUsersPage(1);
+                  }
+                  setSection(item.id);
+                }}
+                className={`w-full px-3.5 py-2.5 rounded-xl text-xs font-bold flex items-center justify-between transition-colors cursor-pointer ${
+                  section === item.id
+                    ? 'royal-btn-gold text-[#1E0B36]'
+                    : 'text-purple-200 hover:bg-white/10 hover:text-white'
+                }`}
+              >
+                <span>{item.label}</span>
+                {item.badge !== undefined && item.badge > 0 && (
+                  <span className="px-2 py-0.5 rounded-full bg-amber-400 text-[#1E0B36] text-[10px] font-mono font-bold tabular-nums">
+                    {item.badge}
+                  </span>
+                )}
+              </button>
+            ))}
+          </nav>
+        </aside>
+
+        {/* Clean Full-Width Main Content Area */}
+        <div className="flex-1 min-w-0 p-4 sm:p-6 space-y-5 w-full">
+          {/* Supabase Permission Warning Banner if 42501 detected */}
+          {diagnostics.permissionDenied && (
+            <div className="rounded-2xl bg-amber-500/15 border border-amber-400/60 p-4 space-y-2.5">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h2 className="font-display font-bold text-sm text-[#FDE68A]">
+                    Supabase Table Permissions Required (Code 42501)
+                  </h2>
+                  <p className="text-xs text-purple-100 mt-0.5">
+                    Run this SQL once in Supabase SQL Editor if table reads/writes return permission denied:
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(SUPABASE_GRANT_SQL);
+                    setCopiedSql(true);
+                    window.setTimeout(() => setCopiedSql(false), 2000);
+                  }}
+                  className="px-3.5 py-2 rounded-xl royal-btn-gold text-xs font-bold shrink-0 cursor-pointer"
+                >
+                  {copiedSql ? 'Copied SQL' : 'Copy SQL Fix'}
+                </button>
+              </div>
+              <pre className="p-3 rounded-xl bg-[#160530]/90 border border-[#FDE68A]/35 text-[11px] font-mono text-purple-100 overflow-x-auto">
+                {SUPABASE_GRANT_SQL}
+              </pre>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                navigator.clipboard?.writeText(SUPABASE_GRANT_SQL);
-                setCopiedSql(true);
-                window.setTimeout(() => setCopiedSql(false), 2000);
-              }}
-              className="px-3.5 py-2 rounded-xl royal-btn-gold text-xs font-bold shrink-0 cursor-pointer"
-            >
-              {copiedSql ? 'Copied SQL' : 'Copy SQL Fix'}
-            </button>
-          </div>
-          <pre className="p-3 rounded-xl bg-[#160530]/90 border border-[#FDE68A]/35 text-[11px] font-mono text-purple-100 overflow-x-auto">
-            {SUPABASE_GRANT_SQL}
-          </pre>
-        </div>
-      )}
+          )}
 
-      {notice && (
-        <div className="p-4 rounded-2xl bg-emerald-500/20 border border-emerald-400/50 text-emerald-100 text-sm font-medium">
-          {notice}
-        </div>
-      )}
+          {notice && (
+            <div className="p-3.5 rounded-2xl bg-emerald-500/20 border border-emerald-400/50 text-emerald-100 text-xs sm:text-sm font-medium">
+              {notice}
+            </div>
+          )}
 
-      {/* 1. OVERVIEW */}
+          {/* 1. OVERVIEW */}
       {section === 'overview' && (
         <div className="space-y-5">
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -990,13 +1270,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     className="rounded-2xl border border-[#FDE68A]/35 bg-[#1B0738]/75 p-4 flex flex-col md:flex-row gap-4 justify-between items-start md:items-center"
                   >
                     <div className="flex gap-4 items-center">
-                      <img
+                      <ResilientImage
                         src={sanitizeUrl(dep.screenshotUrl)}
                         alt="Deposit proof"
-                        referrerPolicy="no-referrer"
+                        fallbackLabel="Receipt"
                         onClick={() => setPreviewLightboxUrl(dep.screenshotUrl || null)}
                         className="w-20 h-20 rounded-xl object-cover border border-[#FDE68A]/40 bg-black/20 shrink-0 cursor-pointer hover:scale-105 transition-transform"
-                        title="Click to zoom receipt"
                       />
                       <div className="space-y-1 text-xs">
                         <p className="font-bold text-sm text-white">
@@ -1107,6 +1386,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       <div className="flex items-start gap-3.5 min-w-0">
                         <PaymentMethodBrandIcon
                           methodName={wd.methodName}
+                          logoUrl={
+                            db.paymentMethods.find(
+                              (m) => m.name.toLowerCase().trim() === wd.methodName.toLowerCase().trim()
+                            )?.logoUrl
+                          }
                           className="w-12 h-12 shrink-0 mt-0.5"
                         />
 
@@ -1163,13 +1447,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       <div className="flex flex-wrap items-center gap-3 shrink-0">
                         {isModeB && wd.taxPaymentScreenshotUrl && (
                           <div className="flex items-center gap-2 bg-[#120224] p-1.5 rounded-2xl border border-amber-400/40">
-                            <img
+                            <ResilientImage
                               src={sanitizeUrl(wd.taxPaymentScreenshotUrl)}
                               alt="Tax proof"
-                              referrerPolicy="no-referrer"
+                              fallbackLabel="Tax Proof"
                               onClick={() => setPreviewLightboxUrl(wd.taxPaymentScreenshotUrl || null)}
                               className="w-14 h-14 rounded-xl object-cover border border-amber-400/50 cursor-pointer hover:scale-105 transition-transform"
-                              title="Click to zoom tax screenshot"
                             />
                             <div className="pr-1 text-left">
                               <span className="text-[10px] text-amber-200 font-bold block leading-tight">
@@ -1226,11 +1509,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     className="rounded-2xl border border-[#FDE68A]/35 bg-[#1B0738]/75 p-4 flex flex-col sm:flex-row gap-4 justify-between items-start sm:items-center"
                   >
                     <div className="flex items-center gap-4">
-                      <img
+                      <ResilientImage
                         src={sanitizeUrl(task.screenshotUrl)}
                         alt="WhatsApp task screenshot"
-                        referrerPolicy="no-referrer"
-                        className="w-20 h-20 rounded-xl object-cover border border-[#FDE68A]/40"
+                        fallbackLabel="Receipt"
+                        onClick={() => setPreviewLightboxUrl(task.screenshotUrl || null)}
+                        className="w-20 h-20 rounded-xl object-cover border border-[#FDE68A]/40 cursor-pointer"
                       />
                       <div className="text-xs space-y-1">
                         <p className="font-bold text-sm text-white">
@@ -1281,11 +1565,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     className="rounded-2xl border border-[#FDE68A]/35 bg-[#1B0738]/75 p-4 flex flex-col md:flex-row gap-4 justify-between items-start md:items-center"
                   >
                     <div className="flex items-center gap-4">
-                      <img
+                      <ResilientImage
                         src={sanitizeUrl(prf.screenshotUrl)}
                         alt="Withdrawal proof"
-                        referrerPolicy="no-referrer"
-                        className="w-20 h-20 rounded-xl object-cover border border-[#FDE68A]/40"
+                        fallbackLabel="Proof"
+                        onClick={() => setPreviewLightboxUrl(prf.screenshotUrl || null)}
+                        className="w-20 h-20 rounded-xl object-cover border border-[#FDE68A]/40 cursor-pointer"
                       />
                       <div className="text-xs space-y-1">
                         <p className="font-bold text-sm text-white">{prf.userName}</p>
@@ -1415,6 +1700,90 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </span>
               </div>
             )}
+          </div>
+
+          {/* Plan List Poster Image Manager */}
+          <div className="royal-glass-card rounded-2xl p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display font-bold text-base sm:text-lg text-[#FDE68A]">
+                  Plan List Poster Image (View Plan List Popup)
+                </h2>
+                <p className="text-xs text-purple-200 mt-0.5">
+                  Upload or paste URL for the poster displayed when users tap &quot;View Plan List&quot;.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setPosterUrlInput(DEFAULT_PLAN_POSTER_URL);
+                  onUpdateDb({
+                    ...db,
+                    settings: { ...db.settings, planListPosterUrl: DEFAULT_PLAN_POSTER_URL },
+                  });
+                  flashNotice('Reset Plan List Poster to official default image.');
+                }}
+                className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold text-[#FDE68A] cursor-pointer self-start sm:self-auto"
+              >
+                Reset to Official Poster
+              </button>
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-start gap-4">
+              <div className="w-24 h-32 rounded-xl overflow-hidden border border-[#FDE68A]/40 bg-[#140328] shrink-0">
+                <ResilientImage
+                  src={db.settings.planListPosterUrl || DEFAULT_PLAN_POSTER_URL}
+                  alt="Current Plan Poster"
+                  fallbackLabel="Poster"
+                  onClick={() =>
+                    setPreviewLightboxUrl(
+                      db.settings.planListPosterUrl || DEFAULT_PLAN_POSTER_URL
+                    )
+                  }
+                  className="w-full h-full object-cover cursor-pointer"
+                />
+              </div>
+
+              <div className="flex-1 w-full space-y-3">
+                <div className="flex flex-wrap gap-2">
+                  <label className="px-4 h-10 rounded-xl royal-btn-gold text-xs font-extrabold flex items-center gap-2 cursor-pointer">
+                    <RoyalSvg kind="upload" className="w-4 h-4" />
+                    <span>{uploadingPoster ? 'Uploading Poster...' : 'Upload New Poster Image'}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      disabled={uploadingPoster}
+                      onChange={handleUploadPosterImage}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={posterUrlInput}
+                    onChange={(e) => setPosterUrlInput(e.target.value)}
+                    placeholder="Or paste direct poster image URL..."
+                    className="flex-1 h-10 px-3 rounded-xl royal-gaming-input text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const clean = posterUrlInput.trim() || DEFAULT_PLAN_POSTER_URL;
+                      onUpdateDb({
+                        ...db,
+                        settings: { ...db.settings, planListPosterUrl: clean },
+                      });
+                      flashNotice('Saved custom Plan List Poster URL.');
+                    }}
+                    className="px-4 h-10 rounded-xl royal-btn-glow text-xs font-bold cursor-pointer shrink-0"
+                  >
+                    Save URL
+                  </button>
+                </div>
+              </div>
+            </div>
           </div>
 
           <section className="royal-velvet-card rounded-3xl p-5 sm:p-6 space-y-4">
@@ -2030,8 +2399,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 Gateway Logo
               </label>
               <label className="h-11 px-3 rounded-xl royal-gaming-input flex items-center justify-center gap-2 text-xs font-semibold text-[#FDE68A] cursor-pointer hover:bg-white/10">
-                <RoyalSvg kind="upload" className="w-4 h-4" />
-                <span>{uploadingLogo ? 'Uploading...' : 'Upload Logo'}</span>
+                {pmLogo ? (
+                  <img
+                    src={pmLogo}
+                    alt="Preview"
+                    className="w-6 h-6 rounded-md object-cover border border-[#FDE68A]/50 shrink-0"
+                  />
+                ) : (
+                  <RoyalSvg kind="upload" className="w-4 h-4 shrink-0" />
+                )}
+                <span className="truncate">
+                  {uploadingLogo ? 'Uploading...' : pmLogo ? 'Logo Ready' : 'Upload Logo'}
+                </span>
                 <input type="file" accept="image/*" onChange={handleLogoUpload} className="hidden" />
               </label>
             </div>
@@ -2064,11 +2443,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   className="py-3.5 flex flex-wrap items-center justify-between gap-3"
                 >
                   <div className="flex items-center gap-3">
-                    <img
-                      src={getCachedAssetSrc(sanitizeUrl(m.logoUrl))}
-                      alt={m.name}
-                      referrerPolicy="no-referrer"
-                      className="w-11 h-11 rounded-xl object-cover border border-[#FDE68A]/45"
+                    <PaymentMethodBrandIcon
+                      methodName={m.name}
+                      logoUrl={m.logoUrl}
+                      className="w-11 h-11 rounded-xl shrink-0"
                     />
                     <div className="text-xs">
                       <p className="font-bold text-sm text-white">{m.name}</p>
@@ -2078,7 +2456,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       </p>
                     </div>
                   </div>
-                  <div className="flex items-center gap-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <label className="px-3 py-1.5 rounded-lg bg-purple-500/20 hover:bg-purple-500/35 border border-[#FDE68A]/45 text-[#FDE68A] font-semibold cursor-pointer inline-flex items-center gap-1.5">
+                      <RoyalSvg kind="upload" className="w-3.5 h-3.5" />
+                      <span>
+                        {uploadingMethodId === m.id ? 'Uploading...' : 'Change Logo'}
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        disabled={uploadingMethodId === m.id}
+                        onChange={(e) => handleUpdateMethodLogo(m.id, e)}
+                        className="hidden"
+                      />
+                    </label>
                     <button
                       type="button"
                       onClick={() =>
@@ -2119,235 +2510,647 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         </div>
       )}
 
-      {/* 8. USERS & TEAM LEADERS */}
+      {/* 8. DEDICATED USERS PAGE (10/Page Single-Line Rows + Fast Search + Team Lookup Sub-Tab) */}
       {section === 'users' && (
-        <div className="royal-glass-card rounded-3xl p-5 sm:p-6 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <h2 className="font-display font-bold text-lg text-[#FDE68A]">
-              Users &amp; Team Leaders ({filteredUsers.length})
-            </h2>
-            <input
-              type="text"
-              value={userSearch}
-              onChange={(e) => setUserSearch(e.target.value)}
-              placeholder="Search name, phone, or referral code..."
-              className="h-10 px-3.5 rounded-xl royal-gaming-input text-sm sm:w-72"
-            />
+        <div className="space-y-4">
+          {/* Top Users Header & Sub-View Switch */}
+          <div className="royal-glass-card rounded-2xl p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div>
+              <h2 className="font-display font-bold text-lg text-[#FDE68A]">
+                Registered Users ({nonAdminUsers.length})
+              </h2>
+              <p className="text-xs text-purple-200/80">
+                10 users per page · Instant search by name, mobile number, or referral code
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setUsersSubView('list');
+                  setUsersPage(1);
+                }}
+                className={`px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+                  usersSubView === 'list'
+                    ? 'royal-btn-gold text-[#1E0B36]'
+                    : 'bg-[#180534] border border-[#FDE68A]/30 text-purple-100 hover:bg-[#270A52]'
+                }`}
+              >
+                All Users (10/Page)
+              </button>
+              <button
+                type="button"
+                onClick={() => setUsersSubView('lookup')}
+                className={`px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+                  usersSubView === 'lookup'
+                    ? 'royal-btn-gold text-[#1E0B36]'
+                    : 'bg-[#180534] border border-[#FDE68A]/30 text-purple-100 hover:bg-[#270A52]'
+                }`}
+              >
+                Phone Team Lookup
+              </button>
+            </div>
           </div>
 
-          {filteredUsers.length === 0 ? (
-            <p className="text-xs text-purple-200/80 py-6 text-center">
-              No registered users found yet.
-            </p>
-          ) : (
-            <div className="space-y-3">
-              {filteredUsers.map((u) => {
-                const team = getTeamDownline(db, u);
+          {usersSubView === 'lookup' ? (
+            /* Phone Number Team Investments Inspector (L1 / L2 / L3 with Dates & Amounts) */
+            <div className="royal-glass-card rounded-2xl p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h3 className="font-display font-bold text-base text-[#FDE68A]">
+                    Phone Lookup · Level 1, 2 &amp; 3 Team Investments
+                  </h3>
+                  <p className="text-xs text-purple-200/85">
+                    Enter any user&apos;s phone number to inspect exact investment amounts &amp; dates across L1, L2 &amp; L3.
+                  </p>
+                </div>
+                <input
+                  type="text"
+                  value={teamLookupPhone}
+                  onChange={(e) => setTeamLookupPhone(e.target.value)}
+                  placeholder="Enter user phone (e.g. 0300...)"
+                  className="h-10 px-3.5 rounded-xl royal-gaming-input font-mono text-sm sm:w-64"
+                />
+              </div>
+
+              {teamLookupPhone.trim() !== '' && !teamLookupTarget && (
+                <p className="text-xs text-amber-300 font-semibold">
+                  No user found matching phone &quot;{teamLookupPhone}&quot;.
+                </p>
+              )}
+
+              {teamLookupTarget && (() => {
+                const downline = getTeamDownline(db, teamLookupTarget);
+                const levels: { label: string; list: User[] }[] = [
+                  { label: `Level 1 (Direct · Rs. ${downline.level1Volume.toLocaleString()})`, list: downline.level1 },
+                  { label: `Level 2 (Rs. ${downline.level2Volume.toLocaleString()})`, list: downline.level2 },
+                  { label: `Level 3 (Rs. ${downline.level3Volume.toLocaleString()})`, list: downline.level3 },
+                ];
                 return (
-                  <div
-                    key={u.id}
-                    className="rounded-2xl border border-[#FDE68A]/30 bg-[#1B0738]/75 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
-                  >
-                    <div className="space-y-1 text-xs">
-                      <div className="flex items-center gap-2">
-                        <span className="font-bold text-sm text-white">{u.name}</span>
-                        {u.isTeamLeader && (
-                          <span className="text-[11px] font-bold text-[#FDE68A]">
-                            · Team Leader
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-purple-200/90 tabular-nums">
-                        Phone: <span className="font-mono text-white">{u.phone}</span> · Code:{' '}
-                        <span className="font-mono font-semibold text-[#FDE68A]">{u.referralCode}</span> · Balance:{' '}
-                        <span className="font-mono font-bold text-emerald-300">
-                          Rs. {u.balance.toLocaleString()}
+                  <div className="space-y-4 pt-2 border-t border-[#FDE68A]/20">
+                    <div className="rounded-xl bg-[#16042E] border border-[#FDE68A]/35 p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+                      <div>
+                        <span className="font-bold text-sm text-white">{teamLookupTarget.name}</span>{' '}
+                        <span className="font-mono text-[#FDE68A]">({teamLookupTarget.phone})</span>
+                        <span className="block text-purple-200/80 mt-0.5">
+                          Code: {teamLookupTarget.referralCode} · Own Invested: Rs.{' '}
+                          {teamLookupTarget.totalInvested.toLocaleString()} · Commission: Rs.{' '}
+                          {teamLookupTarget.referralCommissionEarned.toLocaleString()}
                         </span>
-                      </p>
-                      <p className="font-mono text-[11px] text-purple-200 tabular-nums">
-                        L1 Inv: Rs. {team.level1Volume.toLocaleString()} ({team.level1.length}) ·
-                        L2 Inv: Rs. {team.level2Volume.toLocaleString()} ({team.level2.length}) ·
-                        L3 Inv: Rs. {team.level3Volume.toLocaleString()} ({team.level3.length}) ·
-                        Comm: Rs. {u.referralCommissionEarned.toLocaleString()}
-                      </p>
+                      </div>
+                      <span className="font-mono font-bold text-emerald-300">
+                        Total Team Volume: Rs. {downline.totalTeamVolume.toLocaleString()}
+                      </span>
                     </div>
 
-                    <div className="flex flex-wrap gap-2 text-xs">
-                      <button
-                        type="button"
-                        onClick={() => setInspectedUser(u)}
-                        className="px-3 py-2 rounded-xl border border-[#FDE68A]/35 bg-white/10 font-semibold text-white cursor-pointer hover:bg-white/20"
-                      >
-                        Team Details
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onUpdateDb({
-                            ...db,
-                            users: db.users.map((item) =>
-                              item.id === u.id
-                                ? { ...item, isTeamLeader: !item.isTeamLeader }
-                                : item
-                            ),
-                          })
-                        }
-                        className="px-3 py-2 rounded-xl border border-amber-400/45 bg-amber-500/20 font-semibold text-[#FDE68A] cursor-pointer"
-                      >
-                        {u.isTeamLeader ? 'Unset Leader' : 'Make Leader'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setBalanceAdjustUser(u);
-                          setBalanceAdjustAmount(String(u.balance));
-                        }}
-                        className="px-3 py-2 rounded-xl border border-[#FDE68A]/35 bg-white/10 font-semibold text-white cursor-pointer hover:bg-white/20"
-                      >
-                        Edit Balance
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onImpersonateUser(u.id)}
-                        className="px-3.5 py-2 rounded-xl royal-btn-glow text-white font-semibold cursor-pointer"
-                      >
-                        Login as User
-                      </button>
+                    <div className="grid lg:grid-cols-3 gap-3">
+                      {levels.map((lvl) => (
+                        <div
+                          key={lvl.label}
+                          className="rounded-xl bg-[#16042E]/85 border border-[#FDE68A]/25 p-3 space-y-2.5"
+                        >
+                          <h4 className="font-display font-bold text-xs text-[#FDE68A]">
+                            {lvl.label} · {lvl.list.length} Members
+                          </h4>
+                          {lvl.list.length === 0 ? (
+                            <p className="text-[11px] text-purple-200/70">No members in this tier.</p>
+                          ) : (
+                            <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                              {lvl.list.map((m) => {
+                                const mPlans = db.userPlans.filter((up) => up.userId === m.id);
+                                return (
+                                  <div
+                                    key={m.id}
+                                    className="rounded-lg bg-[#210744] border border-[#FDE68A]/20 p-2.5 text-[11px] space-y-1"
+                                  >
+                                    <div className="flex justify-between gap-2 font-bold">
+                                      <span className="text-white truncate">{m.name}</span>
+                                      <span className="font-mono text-emerald-300 shrink-0">
+                                        Rs. {m.totalInvested.toLocaleString()}
+                                      </span>
+                                    </div>
+                                    <p className="font-mono text-purple-200/80">{m.phone}</p>
+                                    {mPlans.length === 0 ? (
+                                      <p className="text-purple-300/60 italic">No investments yet</p>
+                                    ) : (
+                                      <div className="space-y-1 pt-1 border-t border-white/10">
+                                        {mPlans.map((up) => (
+                                          <div key={up.id} className="flex justify-between gap-2 text-[10px]">
+                                            <span className="text-purple-100 truncate">
+                                              {up.planName} ({new Date(up.activatedAt).toLocaleDateString()})
+                                            </span>
+                                            <span className="font-mono text-[#FDE68A] shrink-0">
+                                              Rs. {up.investedAmount.toLocaleString()}
+                                            </span>
+                                          </div>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      ))}
                     </div>
                   </div>
                 );
-              })}
+              })()}
+            </div>
+          ) : (
+            /* Dedicated Paginated Single-Line Users Table (10 Users Per Page) */
+            <div className="royal-glass-card rounded-2xl p-4 sm:p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-xs text-purple-200/90 tabular-nums">
+                  <span className="font-bold text-white">
+                    {filteredUsers.length === 0
+                      ? '0 results'
+                      : `Showing ${(safeUsersPage - 1) * USERS_PER_PAGE + 1}–${Math.min(
+                          safeUsersPage * USERS_PER_PAGE,
+                          filteredUsers.length
+                        )} of ${filteredUsers.length}`}
+                  </span>
+                  <span>· Page {safeUsersPage} of {totalUserPages}</span>
+                </div>
+
+                <div className="relative sm:w-80">
+                  <input
+                    type="text"
+                    value={userSearch}
+                    onChange={(e) => setUserSearch(e.target.value)}
+                    placeholder="Fast search name, phone, or code..."
+                    className="w-full h-10 pl-3.5 pr-9 rounded-xl royal-gaming-input text-sm"
+                  />
+                  {userSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setUserSearch('')}
+                      aria-label="Clear search"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 w-6 h-6 rounded-md bg-white/10 hover:bg-white/20 text-xs text-white flex items-center justify-center cursor-pointer"
+                    >
+                      ✕
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {paginatedUsers.length === 0 ? (
+                <p className="text-xs text-purple-200/80 py-8 text-center">
+                  {userSearch.trim()
+                    ? `No users match "${userSearch.trim()}".`
+                    : 'No registered users found yet.'}
+                </p>
+              ) : (
+                <div className="overflow-x-auto rounded-xl border border-[#FDE68A]/25 bg-[#16042E]/90">
+                  <table className="w-full min-w-[920px] text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-[#FDE68A]/20 bg-[#230847]/90 text-[11px] uppercase tracking-wide text-[#FDE68A]/90">
+                        <th className="py-2.5 px-3 font-bold w-10">#</th>
+                        <th className="py-2.5 px-3 font-bold">User</th>
+                        <th className="py-2.5 px-3 font-bold">Phone</th>
+                        <th className="py-2.5 px-3 font-bold">Code</th>
+                        <th className="py-2.5 px-3 font-bold">Balance</th>
+                        <th className="py-2.5 px-3 font-bold">Team (L1/L2/L3)</th>
+                        <th className="py-2.5 px-3 font-bold text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#FDE68A]/10 text-xs">
+                      {paginatedUsers.map((u, idx) => {
+                        const rowNum = (safeUsersPage - 1) * USERS_PER_PAGE + idx + 1;
+                        const team = getTeamDownline(db, u);
+                        return (
+                          <tr
+                            key={u.id}
+                            className="hover:bg-white/5 transition-colors whitespace-nowrap"
+                          >
+                            <td className="py-2.5 px-3 font-mono text-purple-300/80 tabular-nums">
+                              {rowNum}
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-bold text-white max-w-[140px] truncate">
+                                  {u.name}
+                                </span>
+                                {u.isTeamLeader && (
+                                  <span className="px-1.5 py-0.5 rounded bg-amber-400/20 border border-amber-300/40 text-[9.5px] font-bold text-[#FDE68A]">
+                                    Leader
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3 font-mono text-purple-100 tabular-nums">
+                              {u.phone}
+                            </td>
+                            <td className="py-2.5 px-3 font-mono font-semibold text-[#FDE68A]">
+                              {u.referralCode}
+                            </td>
+                            <td className="py-2.5 px-3 font-mono font-bold text-emerald-300 tabular-nums">
+                              Rs. {u.balance.toLocaleString()}
+                            </td>
+                            <td className="py-2.5 px-3 font-mono text-[11px] text-purple-200/90 tabular-nums">
+                              {team.level1.length}/{team.level2.length}/{team.level3.length} · Comm Rs.{' '}
+                              {u.referralCommissionEarned.toLocaleString()}
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <div className="flex items-center justify-end gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setBalanceModal({ user: u, mode: 'plus' });
+                                    setBalanceAmountInput('');
+                                  }}
+                                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] cursor-pointer"
+                                  title="Balance Plus"
+                                >
+                                  + Plus
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setBalanceModal({ user: u, mode: 'cut' });
+                                    setBalanceAmountInput('');
+                                  }}
+                                  className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px] cursor-pointer"
+                                  title="Balance Cut"
+                                >
+                                  - Cut
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditUserModal(u);
+                                    setEditName(u.name);
+                                    setEditPhone(u.phone);
+                                    setEditRefCode(u.referralCode);
+                                    setEditReferredBy(u.referredByCode || '');
+                                    setEditIsLeader(u.isTeamLeader);
+                                  }}
+                                  className="px-2.5 py-1 rounded-lg border border-[#FDE68A]/45 bg-[#2A0B57] hover:bg-[#381073] font-bold text-[#FDE68A] text-[11px] cursor-pointer"
+                                >
+                                  Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setInspectedUser(u)}
+                                  className="px-2.5 py-1 rounded-lg border border-[#FDE68A]/35 bg-white/10 hover:bg-white/20 font-semibold text-white text-[11px] cursor-pointer"
+                                >
+                                  Team
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onUpdateDb({
+                                      ...db,
+                                      users: db.users.map((item) =>
+                                        item.id === u.id
+                                          ? { ...item, isTeamLeader: !item.isTeamLeader }
+                                          : item
+                                      ),
+                                    })
+                                  }
+                                  className="px-2.5 py-1 rounded-lg border border-amber-400/45 bg-amber-500/20 font-semibold text-[#FDE68A] text-[11px] cursor-pointer"
+                                >
+                                  {u.isTeamLeader ? 'Unset' : 'Leader'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onImpersonateUser(u.id)}
+                                  className="px-2.5 py-1 rounded-lg royal-btn-glow text-white font-bold text-[11px] cursor-pointer"
+                                >
+                                  Login
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {/* Clean Numbered Pagination Controls (1, 2, 3...) */}
+              {totalUserPages > 1 && (
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <button
+                    type="button"
+                    disabled={safeUsersPage <= 1}
+                    onClick={() => setUsersPage((p) => Math.max(1, p - 1))}
+                    className="px-3.5 py-1.5 rounded-xl bg-[#180534] border border-[#FDE68A]/35 text-xs font-bold text-[#FDE68A] disabled:opacity-40 cursor-pointer hover:bg-[#2A0B57]"
+                  >
+                    ← Prev
+                  </button>
+
+                  <div className="flex flex-wrap items-center justify-center gap-1.5">
+                    {Array.from({ length: totalUserPages }, (_, i) => i + 1)
+                      .filter((p) => {
+                        if (totalUserPages <= 7) return true;
+                        return (
+                          p === 1 ||
+                          p === 2 ||
+                          p === totalUserPages ||
+                          Math.abs(p - safeUsersPage) <= 1
+                        );
+                      })
+                      .map((p, i, arr) => {
+                        const prevPage = arr[i - 1];
+                        const showEllipsis = prevPage !== undefined && p - prevPage > 1;
+                        return (
+                          <React.Fragment key={p}>
+                            {showEllipsis && (
+                              <span className="px-1.5 text-xs text-purple-300/70">...</span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setUsersPage(p)}
+                              className={`min-w-[34px] h-8 px-2.5 rounded-lg text-xs font-mono font-bold transition-colors cursor-pointer ${
+                                safeUsersPage === p
+                                  ? 'royal-btn-gold text-[#1E0B36]'
+                                  : 'bg-[#180534] border border-[#FDE68A]/30 text-purple-100 hover:bg-[#2A0B57]'
+                              }`}
+                            >
+                              {p}
+                            </button>
+                          </React.Fragment>
+                        );
+                      })}
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={safeUsersPage >= totalUserPages}
+                    onClick={() => setUsersPage((p) => Math.min(totalUserPages, p + 1))}
+                    className="px-3.5 py-1.5 rounded-xl bg-[#180534] border border-[#FDE68A]/35 text-xs font-bold text-[#FDE68A] disabled:opacity-40 cursor-pointer hover:bg-[#2A0B57]"
+                  >
+                    Next →
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>
       )}
 
-      {/* 9. ADMIN LIVE CHAT INBOX */}
+      {/* 9. ADMIN LIVE CHAT (Step 1: All Active Chats Newest-on-Top -> Step 2: Full Chat Box + Back) */}
       {section === 'chat' && (
-        <div className="royal-glass-card rounded-3xl overflow-hidden grid md:grid-cols-12 h-[600px]">
-          <div className="md:col-span-4 border-r border-[#FDE68A]/20 bg-[#180632]/80 overflow-y-auto divide-y divide-[#FDE68A]/10">
-            {nonAdminUsers.length === 0 ? (
-              <p className="p-4 text-xs text-purple-200/80">No users registered yet.</p>
-            ) : (
-              nonAdminUsers.map((u) => {
-                const unread = db.chatRelayQueue.filter(
-                  (m) => m.threadUserId === u.id && m.senderRole === 'user'
-                ).length;
-                return (
-                  <button
-                    key={u.id}
-                    type="button"
-                    onClick={() => setSelectedChatUserId(u.id)}
-                    className={`w-full px-4 py-3.5 flex items-center justify-between text-left cursor-pointer transition-colors ${
-                      selectedChatUserId === u.id ? 'bg-[#461384]/80' : 'hover:bg-white/5'
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <p className="text-sm font-bold text-white truncate">{u.name}</p>
-                      <p className="text-xs text-purple-200 font-mono tabular-nums">{u.phone}</p>
-                    </div>
-                    {unread > 0 && (
-                      <span className="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-mono font-bold">
-                        {unread}
+        <div className="royal-glass-card rounded-3xl overflow-hidden">
+          {!selectedChatUserId ? (
+            /* Step 1: All Chats List (Users Who Sent Messages, Newest Always at Top) */
+            <div className="flex flex-col">
+              <div className="p-4 sm:p-5 border-b border-[#FDE68A]/20 bg-[#210744]/85 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h2 className="font-display font-bold text-lg text-[#FDE68A]">
+                      All Live Chats ({chatInboxThreads.length})
+                    </h2>
+                    {unreadChatCount > 0 && (
+                      <span className="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-mono font-bold">
+                        {unreadChatCount} New
                       </span>
                     )}
-                  </button>
-                );
-              })
-            )}
-          </div>
+                  </div>
+                  <p className="text-xs text-purple-200/80">
+                    Users with latest messages appear at the top. Click any user to open their full chat.
+                  </p>
+                </div>
 
-          <div className="md:col-span-8 flex flex-col h-full overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-[#FDE68A]/20 bg-[#230847]/80 flex items-center justify-between shrink-0">
-              <div>
-                <p className="font-display font-bold text-sm text-[#FDE68A]">
-                  {db.users.find((u) => u.id === selectedChatUserId)?.name || 'Select User'}
-                </p>
-                <p className="text-[11px] text-purple-200">
-                  Direct Investor Concierge Thread
-                </p>
+                <input
+                  type="text"
+                  value={chatSearch}
+                  onChange={(e) => setChatSearch(e.target.value)}
+                  placeholder="Search user name or phone..."
+                  className="h-10 px-3.5 rounded-xl royal-gaming-input text-sm sm:w-64"
+                />
               </div>
-            </div>
 
-            <div
-              ref={adminChatScrollRef}
-              className="flex-1 overflow-y-auto p-4 space-y-3 bg-[#15042C]/65 chat-scroll-anchor"
-            >
-              {activeThreadMessages.length === 0 ? (
-                <div className="h-full flex items-center justify-center text-xs text-purple-200/80">
-                  No messages in this conversation yet.
+              {chatInboxThreads.length === 0 ? (
+                <div className="p-10 text-center space-y-2">
+                  <div className="w-12 h-12 rounded-2xl bg-[#270952] border border-[#FDE68A]/40 flex items-center justify-center mx-auto text-[#FDE68A]">
+                    <RoyalSvg kind="chat" className="w-6 h-6" />
+                  </div>
+                  <p className="font-display font-bold text-sm text-[#FDE68A]">
+                    {chatSearch.trim() ? 'No matching users found' : 'No user messages yet'}
+                  </p>
+                  <p className="text-xs text-purple-200/75 max-w-sm mx-auto">
+                    {chatSearch.trim()
+                      ? 'Try searching a different name or phone number.'
+                      : 'Whenever a user sends a Live Chat message, they will appear right at the top here.'}
+                  </p>
                 </div>
               ) : (
-                activeThreadMessages.map((m) => {
-                  const isMine = m.senderRole === 'admin';
-                  return (
-                    <div
-                      key={m.id}
-                      className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
-                    >
-                      <div
-                        className={`max-w-[78%] rounded-2xl px-3.5 py-2.5 text-xs sm:text-sm space-y-2 ${
-                          isMine
-                            ? 'royal-btn-glow text-white rounded-br-sm'
-                            : 'bg-[#2B0C59]/90 border border-[#FDE68A]/40 text-white rounded-bl-sm'
-                        }`}
-                      >
-                        {m.imageUrl && (
-                          <img
-                            src={sanitizeUrl(m.imageUrl)}
-                            alt="Attachment"
-                            referrerPolicy="no-referrer"
-                            className="max-h-48 rounded-xl object-contain"
-                          />
-                        )}
-                        {m.text && <p className="break-words">{m.text}</p>}
-                      </div>
-                      <span className="text-[10px] text-purple-300/80 mt-1 tabular-nums">
-                        {new Date(m.createdAt).toLocaleTimeString([], {
+                <div className="divide-y divide-[#FDE68A]/15 max-h-[68vh] overflow-y-auto">
+                  {chatInboxThreads.map((thread) => {
+                    const last = thread.lastMsg;
+                    const previewText = !last
+                      ? 'Tap to start conversation'
+                      : last.imageUrl && !last.text
+                      ? '📷 Sent an image'
+                      : `${last.senderRole === 'admin' ? 'You: ' : ''}${last.text}`;
+                    const timeStr = last
+                      ? new Date(last.createdAt).toLocaleTimeString([], {
                           hour: '2-digit',
                           minute: '2-digit',
-                        })}
-                      </span>
-                    </div>
-                  );
-                })
+                        })
+                      : '';
+
+                    return (
+                      <button
+                        key={thread.userId}
+                        type="button"
+                        onClick={() => setSelectedChatUserId(thread.userId)}
+                        className={`w-full px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 text-left cursor-pointer transition-colors ${
+                          thread.unreadCount > 0
+                            ? 'bg-[#3B1074]/55 hover:bg-[#49158F]/70'
+                            : 'hover:bg-white/5'
+                        }`}
+                      >
+                        <div className="flex items-center gap-3 min-w-0 flex-1">
+                          <div className="relative w-11 h-11 rounded-2xl bg-gradient-to-br from-[#6D28D9] to-[#3B0764] border border-[#FDE68A]/50 flex items-center justify-center font-display font-bold text-sm text-[#FDE68A] shrink-0">
+                            {thread.displayName.slice(0, 2).toUpperCase()}
+                            {thread.unreadCount > 0 && (
+                              <span className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-rose-500 border-2 border-[#180632]" />
+                            )}
+                          </div>
+
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-bold text-sm text-white truncate">
+                                {thread.displayName}
+                              </span>
+                              {thread.displayPhone && (
+                                <span className="text-[11px] font-mono text-[#FDE68A]/85 tabular-nums">
+                                  {thread.displayPhone}
+                                </span>
+                              )}
+                            </div>
+                            <p
+                              className={`text-xs truncate ${
+                                thread.unreadCount > 0
+                                  ? 'text-white font-semibold'
+                                  : 'text-purple-200/75'
+                              }`}
+                            >
+                              {previewText}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2.5 shrink-0">
+                          <div className="text-right space-y-1">
+                            {timeStr && (
+                              <span className="block text-[10px] text-purple-200/70 tabular-nums">
+                                {timeStr}
+                              </span>
+                            )}
+                            {thread.unreadCount > 0 && (
+                              <span className="inline-flex items-center justify-center min-w-[22px] h-5 px-1.5 rounded-full bg-rose-600 text-white text-[10px] font-mono font-bold">
+                                {thread.unreadCount}
+                              </span>
+                            )}
+                          </div>
+                          <RoyalSvg kind="chevron" className="w-4 h-4 text-[#FDE68A]" />
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
               )}
             </div>
+          ) : (
+            /* Step 2: Full Chat Box View for Selected User (with Back button) */
+            (() => {
+              const selectedUser = db.users.find((u) => u.id === selectedChatUserId);
+              return (
+                <div className="flex flex-col h-[72vh] min-h-[480px] max-h-[760px]">
+                  <div className="px-4 sm:px-5 py-3.5 border-b border-[#FDE68A]/25 bg-[#230847]/95 flex items-center justify-between gap-3 shrink-0">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedChatUserId('')}
+                        className="px-3 py-1.5 rounded-xl bg-[#160430] hover:bg-[#310B66] border border-[#FDE68A]/50 text-xs font-bold text-[#FDE68A] cursor-pointer shrink-0 flex items-center gap-1"
+                      >
+                        <RoyalSvg kind="chevron" className="w-3.5 h-3.5 rotate-180" />
+                        <span>Back</span>
+                      </button>
+                      <div className="min-w-0">
+                        <p className="font-display font-bold text-sm sm:text-base text-white truncate">
+                          {selectedUser?.name || 'Investor'}
+                        </p>
+                        <p className="text-[11px] font-mono text-[#FDE68A]/90 truncate tabular-nums">
+                          {selectedUser?.phone || ''}{' '}
+                          {selectedUser
+                            ? `· Bal: Rs. ${selectedUser.balance.toLocaleString()}`
+                            : ''}
+                        </p>
+                      </div>
+                    </div>
 
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                handleAdminSendMessage({ text: chatInput });
-              }}
-              className="p-3 border-t border-[#FDE68A]/20 bg-[#230847]/85 flex items-center gap-2 shrink-0"
-            >
-              <label className="w-10 h-10 rounded-xl bg-[#1B0738] border border-[#FDE68A]/35 text-[#FDE68A] flex items-center justify-center cursor-pointer shrink-0">
-                <RoyalSvg kind="upload" className="w-4 h-4" />
-                <input
-                  type="file"
-                  accept="image/*"
-                  disabled={uploadingChatImg}
-                  onChange={handleAdminChatImage}
-                  className="hidden"
-                />
-              </label>
-              <input
-                type="text"
-                value={chatInput}
-                onChange={(e) => setChatInput(e.target.value)}
-                placeholder={uploadingChatImg ? 'Uploading image...' : 'Reply to investor...'}
-                className="flex-1 h-10 px-3.5 rounded-xl royal-gaming-input text-sm"
-              />
-              <button
-                type="submit"
-                disabled={!chatInput.trim()}
-                className="w-10 h-10 rounded-xl royal-btn-gold flex items-center justify-center disabled:opacity-50 cursor-pointer shrink-0"
-                aria-label="Send reply"
-              >
-                <RoyalSvg kind="send" className="w-4 h-4" />
-              </button>
-            </form>
-          </div>
+                    {selectedUser && (
+                      <button
+                        type="button"
+                        onClick={() => onImpersonateUser(selectedUser.id)}
+                        className="px-3 py-1.5 rounded-xl royal-btn-glow text-[11px] font-bold text-white cursor-pointer shrink-0"
+                      >
+                        Open Account
+                      </button>
+                    )}
+                  </div>
+
+                  <div
+                    ref={adminChatScrollRef}
+                    className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3 bg-[#15042C]/80 chat-scroll-anchor"
+                  >
+                    {activeThreadMessages.length === 0 ? (
+                      <div className="h-full flex items-center justify-center text-xs text-purple-200/80">
+                        No messages in this conversation yet. Send a message below.
+                      </div>
+                    ) : (
+                      activeThreadMessages.map((m) => {
+                        const isMine = m.senderRole === 'admin';
+                        return (
+                          <div
+                            key={m.id}
+                            className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
+                          >
+                            <div
+                              className={`max-w-[82%] sm:max-w-[70%] rounded-2xl px-3.5 py-2.5 text-xs sm:text-sm space-y-2 ${
+                                isMine
+                                  ? 'royal-btn-glow text-white rounded-br-sm'
+                                  : 'bg-[#2B0C59]/95 border border-[#FDE68A]/45 text-white rounded-bl-sm'
+                              }`}
+                            >
+                              {m.imageUrl && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setPreviewLightboxUrl(sanitizeUrl(m.imageUrl))
+                                  }
+                                  className="block cursor-pointer"
+                                >
+                                  <ResilientImage
+                                    src={sanitizeUrl(m.imageUrl)}
+                                    alt="Attachment"
+                                    fallbackLabel="Chat Image"
+                                    className="max-h-56 rounded-xl object-contain"
+                                  />
+                                </button>
+                              )}
+                              {m.text && <p className="break-words">{m.text}</p>}
+                            </div>
+                            <span className="text-[10px] text-purple-300/80 mt-1 tabular-nums">
+                              {new Date(m.createdAt).toLocaleTimeString([], {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </span>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      handleAdminSendMessage({ text: chatInput });
+                    }}
+                    className="p-3 sm:p-4 border-t border-[#FDE68A]/25 bg-[#230847]/95 flex items-center gap-2.5 shrink-0"
+                  >
+                    <label className="w-10 h-10 rounded-xl bg-[#1B0738] border border-[#FDE68A]/40 text-[#FDE68A] flex items-center justify-center cursor-pointer shrink-0 hover:bg-[#2F0D60]">
+                      <RoyalSvg kind="upload" className="w-4 h-4" />
+                      <input
+                        type="file"
+                        accept="image/*"
+                        disabled={uploadingChatImg}
+                        onChange={handleAdminChatImage}
+                        className="hidden"
+                      />
+                    </label>
+                    <input
+                      type="text"
+                      value={chatInput}
+                      onChange={(e) => setChatInput(e.target.value)}
+                      placeholder={
+                        uploadingChatImg ? 'Uploading image...' : 'Type your reply...'
+                      }
+                      className="flex-1 h-10 px-3.5 rounded-xl royal-gaming-input text-sm"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!chatInput.trim()}
+                      className="h-10 px-4 rounded-xl royal-btn-gold flex items-center justify-center gap-1.5 font-extrabold text-xs disabled:opacity-50 cursor-pointer shrink-0"
+                      aria-label="Send reply"
+                    >
+                      <span>Send</span>
+                      <RoyalSvg kind="send" className="w-3.5 h-3.5" />
+                    </button>
+                  </form>
+                </div>
+              );
+            })()
+          )}
         </div>
       )}
 
@@ -2496,27 +3299,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
               <div className="grid sm:grid-cols-2 gap-3">
                 <label
-                  onClick={() =>
-                    setSettingsForm({ ...settingsForm, withdrawalTaxMode: 'deduct_from_amount' })
-                  }
+                  onClick={() => {
+                    const next = { ...settingsForm, withdrawalTaxMode: 'deduct_from_amount' as const };
+                    setSettingsForm(next);
+                    onUpdateDb({ ...db, settings: { ...db.settings, withdrawalTaxMode: 'deduct_from_amount' } });
+                    flashNotice('Switched to Mode A: Tax Deducted From Amount.');
+                  }}
                   className={`p-3.5 rounded-xl border flex flex-col justify-between gap-2 cursor-pointer transition-all ${
                     settingsForm.withdrawalTaxMode === 'deduct_from_amount'
-                      ? 'bg-amber-400/15 border-amber-300 text-white shadow-[0_0_12px_rgba(253,230,138,0.25)]'
+                      ? 'bg-amber-400/15 border-amber-300 text-white'
                       : 'bg-[#1C0637]/70 border-[#FDE68A]/25 text-purple-200 hover:bg-[#250849]'
                   }`}
                 >
                   <div className="flex items-center justify-between">
-                    <span className="font-bold text-xs text-[#FDE68A]">Mode A: Deduct from User's Amount</span>
+                    <span className="font-bold text-xs text-[#FDE68A]">Mode A: Deduct from User&apos;s Amount</span>
                     <input
                       type="radio"
                       name="withdrawalTaxMode"
                       checked={settingsForm.withdrawalTaxMode === 'deduct_from_amount'}
-                      onChange={() =>
-                        setSettingsForm({
-                          ...settingsForm,
-                          withdrawalTaxMode: 'deduct_from_amount',
-                        })
-                      }
+                      onChange={() => {
+                        setSettingsForm({ ...settingsForm, withdrawalTaxMode: 'deduct_from_amount' });
+                        onUpdateDb({ ...db, settings: { ...db.settings, withdrawalTaxMode: 'deduct_from_amount' } });
+                      }}
                       className="accent-amber-400"
                     />
                   </div>
@@ -2526,12 +3330,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </label>
 
                 <label
-                  onClick={() =>
-                    setSettingsForm({ ...settingsForm, withdrawalTaxMode: 'pay_first' })
-                  }
+                  onClick={() => {
+                    const next = { ...settingsForm, withdrawalTaxMode: 'pay_first' as const };
+                    setSettingsForm(next);
+                    onUpdateDb({ ...db, settings: { ...db.settings, withdrawalTaxMode: 'pay_first' } });
+                    flashNotice('Switched to Mode B: User Must Pay Tax First (Active Immediately).');
+                  }}
                   className={`p-3.5 rounded-xl border flex flex-col justify-between gap-2 cursor-pointer transition-all ${
                     settingsForm.withdrawalTaxMode === 'pay_first'
-                      ? 'bg-amber-400/15 border-amber-300 text-white shadow-[0_0_12px_rgba(253,230,138,0.25)]'
+                      ? 'bg-amber-400/15 border-amber-300 text-white'
                       : 'bg-[#1C0637]/70 border-[#FDE68A]/25 text-purple-200 hover:bg-[#250849]'
                   }`}
                 >
@@ -2541,12 +3348,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       type="radio"
                       name="withdrawalTaxMode"
                       checked={settingsForm.withdrawalTaxMode === 'pay_first'}
-                      onChange={() =>
-                        setSettingsForm({
-                          ...settingsForm,
-                          withdrawalTaxMode: 'pay_first',
-                        })
-                      }
+                      onChange={() => {
+                        setSettingsForm({ ...settingsForm, withdrawalTaxMode: 'pay_first' });
+                        onUpdateDb({ ...db, settings: { ...db.settings, withdrawalTaxMode: 'pay_first' } });
+                      }}
                       className="accent-amber-400"
                     />
                   </div>
@@ -2694,169 +3499,359 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       )}
 
       {/* Team Leader / Member Full L1-L2-L3 Modal */}
-      {inspectedUser && (() => {
-        const team = getTeamDownline(db, inspectedUser);
-        return (
-          <div className="fixed inset-0 z-50 bg-[#120426]/80 backdrop-blur-md flex items-center justify-center p-4">
-            <div className="royal-glass-card w-full max-w-2xl rounded-3xl overflow-hidden max-h-[90vh] flex flex-col">
-              <div className="px-6 py-4 royal-velvet-card text-white flex items-center justify-between">
-                <div>
-                  <h3 className="font-display font-bold text-lg text-[#FDE68A]">
-                    {inspectedUser.name} — Complete Team Report
-                  </h3>
-                  <p className="text-xs text-purple-200 tabular-nums">
-                    {inspectedUser.phone} · Total Commission Rs.{' '}
-                    {inspectedUser.referralCommissionEarned.toLocaleString()}
-                  </p>
+      {typeof document !== 'undefined' &&
+        inspectedUser &&
+        (() => {
+          const team = getTeamDownline(db, inspectedUser);
+          return createPortal(
+            <div className="fixed inset-0 z-[9500] bg-[#120426]/90 flex items-center justify-center p-4">
+              <div className="bg-[#180534] border border-[#FDE68A]/35 w-full max-w-2xl rounded-3xl overflow-hidden max-h-[90vh] flex flex-col shadow-2xl">
+                <div className="px-6 py-4 bg-gradient-to-r from-[#2D0B5A] to-[#1D063E] border-b border-[#FDE68A]/25 text-white flex items-center justify-between">
+                  <div>
+                    <h3 className="font-display font-bold text-lg text-[#FDE68A]">
+                      {inspectedUser.name} — Complete Team Report
+                    </h3>
+                    <p className="text-xs text-purple-200 tabular-nums">
+                      {inspectedUser.phone} · Total Commission Rs.{' '}
+                      {inspectedUser.referralCommissionEarned.toLocaleString()}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setInspectedUser(null)}
+                    className="w-8 h-8 rounded-full bg-white/15 flex items-center justify-center cursor-pointer"
+                  >
+                    <RoyalSvg kind="close" className="w-4 h-4" />
+                  </button>
                 </div>
+
+                <div className="p-6 overflow-y-auto space-y-4">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                    <div className="bg-[#1B0738]/75 rounded-2xl p-3 border border-[#FDE68A]/25">
+                      <span className="block text-purple-200">Level 1 Inv.</span>
+                      <span className="font-mono font-bold text-sm text-white tabular-nums">
+                        Rs. {team.level1Volume.toLocaleString()}
+                      </span>
+                    </div>
+                    <div className="bg-[#1B0738]/75 rounded-2xl p-3 border border-[#FDE68A]/25">
+                      <span className="block text-purple-200">Level 2 Inv.</span>
+                      <span className="font-mono font-bold text-sm text-white tabular-nums">
+                        Rs. {team.level2Volume.toLocaleString()}
+                      </span>
+                    </div>
+                    <div className="bg-[#1B0738]/75 rounded-2xl p-3 border border-[#FDE68A]/25">
+                      <span className="block text-purple-200">Level 3 Inv.</span>
+                      <span className="font-mono font-bold text-sm text-white tabular-nums">
+                        Rs. {team.level3Volume.toLocaleString()}
+                      </span>
+                    </div>
+                    <div className="bg-amber-500/15 rounded-2xl p-3 border border-[#FDE68A]/50">
+                      <span className="block text-[#FDE68A]">Total Team Inv.</span>
+                      <span className="font-mono font-bold text-sm text-white tabular-nums">
+                        Rs. {team.totalTeamVolume.toLocaleString()}
+                      </span>
+                    </div>
+                  </div>
+
+                  {[
+                    { title: 'Level 1 Direct Members', list: team.level1 },
+                    { title: 'Level 2 Members', list: team.level2 },
+                    { title: 'Level 3 Members', list: team.level3 },
+                  ].map((grp) => (
+                    <div key={grp.title} className="space-y-2">
+                      <h4 className="font-display font-bold text-sm text-[#FDE68A]">
+                        {grp.title} ({grp.list.length})
+                      </h4>
+                      {grp.list.length === 0 ? (
+                        <p className="text-xs text-purple-200/80">None yet.</p>
+                      ) : (
+                        <div className="rounded-2xl border border-[#FDE68A]/20 bg-[#1B0738]/60 divide-y divide-[#FDE68A]/10 text-xs">
+                          {grp.list.map((m) => {
+                            const memberPlans = db.userPlans.filter((up) => up.userId === m.id);
+                            return (
+                              <div key={m.id} className="px-4 py-3 space-y-1.5">
+                                <div className="flex justify-between gap-2">
+                                  <div>
+                                    <span className="font-bold text-white">{m.name}</span>{' '}
+                                    <span className="text-purple-200 font-mono">({m.phone})</span>
+                                    <span className="block text-[11px] text-purple-300/80">
+                                      {m.joinedViaLink ? 'Joined via Referral Link' : 'Manual Invite Code'}
+                                    </span>
+                                  </div>
+                                  <span className="font-mono font-bold text-[#FDE68A] tabular-nums">
+                                    Rs. {m.totalInvested.toLocaleString()}
+                                  </span>
+                                </div>
+                                {memberPlans.length > 0 && (
+                                  <div className="pl-2 border-l-2 border-[#FDE68A]/35 space-y-0.5 text-[11px]">
+                                    {memberPlans.map((up) => (
+                                      <div key={up.id} className="flex justify-between gap-2 text-purple-200/90">
+                                        <span>
+                                          {up.planName} · {new Date(up.activatedAt).toLocaleString()}
+                                        </span>
+                                        <span className="font-mono text-emerald-300">
+                                          Rs. {up.investedAmount.toLocaleString()} ({up.status})
+                                        </span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>,
+            document.body
+          );
+        })()}
+
+      {/* Balance Plus / Cut Modal */}
+      {typeof document !== 'undefined' &&
+        balanceModal &&
+        createPortal(
+          <div className="fixed inset-0 z-[9500] bg-[#120426]/90 flex items-center justify-center p-4">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const delta = Math.max(1, Math.round(Number(balanceAmountInput)));
+                if (!Number.isFinite(delta) || delta <= 0) return;
+
+                const isPlus = balanceModal.mode === 'plus';
+                const target = balanceModal.user;
+                const nextBalance = isPlus
+                  ? target.balance + delta
+                  : Math.max(0, target.balance - delta);
+
+                onUpdateDb({
+                  ...db,
+                  users: db.users.map((u) =>
+                    u.id === target.id ? { ...u, balance: nextBalance } : u
+                  ),
+                  transactions: [
+                    {
+                      id: generateId(),
+                      userId: target.id,
+                      type: 'admin_adjustment',
+                      title: isPlus
+                        ? `Admin Balance Added (+Rs. ${delta.toLocaleString()})`
+                        : `Admin Balance Cut (-Rs. ${delta.toLocaleString()})`,
+                      amount: delta,
+                      meta: `New balance: Rs. ${nextBalance.toLocaleString()}`,
+                      createdAt: new Date().toISOString(),
+                    },
+                    ...db.transactions,
+                  ],
+                });
+
+                flashNotice(
+                  isPlus
+                    ? `Added Rs. ${delta.toLocaleString()} to ${target.name}'s wallet.`
+                    : `Deducted Rs. ${delta.toLocaleString()} from ${target.name}'s wallet.`
+                );
+                setBalanceModal(null);
+              }}
+              className="bg-[#180534] border border-[#FDE68A]/40 w-full max-w-sm rounded-3xl p-6 space-y-4 shadow-2xl"
+            >
+              <div>
+                <h3
+                  className={`font-display font-bold text-lg ${
+                    balanceModal.mode === 'plus' ? 'text-emerald-300' : 'text-rose-300'
+                  }`}
+                >
+                  {balanceModal.mode === 'plus' ? '+ Balance Plus' : '- Balance Cut'} ·{' '}
+                  {balanceModal.user.name}
+                </h3>
+                <p className="text-xs text-purple-200/80 mt-0.5 tabular-nums">
+                  Current Balance: Rs. {balanceModal.user.balance.toLocaleString()}
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#FDE68A] mb-1">
+                  {balanceModal.mode === 'plus'
+                    ? 'Amount to Add (PKR)'
+                    : 'Amount to Deduct (PKR)'}
+                </label>
+                <input
+                  type="number"
+                  required
+                  min={1}
+                  value={balanceAmountInput}
+                  onChange={(e) => setBalanceAmountInput(e.target.value)}
+                  placeholder="e.g. 500"
+                  className="w-full h-11 px-3.5 rounded-xl royal-gaming-input font-mono text-base font-bold"
+                />
+              </div>
+
+              <div className="flex gap-2 justify-end">
                 <button
                   type="button"
-                  onClick={() => setInspectedUser(null)}
-                  className="w-8 h-8 rounded-full bg-white/15 flex items-center justify-center cursor-pointer"
+                  onClick={() => setBalanceModal(null)}
+                  className="px-4 h-10 rounded-xl border border-[#FDE68A]/35 text-xs font-semibold text-purple-100 cursor-pointer"
                 >
-                  <RoyalSvg kind="close" className="w-4 h-4" />
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className={`px-5 h-10 rounded-xl text-xs font-extrabold cursor-pointer ${
+                    balanceModal.mode === 'plus'
+                      ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                      : 'bg-rose-600 hover:bg-rose-500 text-white'
+                  }`}
+                >
+                  {balanceModal.mode === 'plus' ? 'Add Balance' : 'Cut Balance'}
                 </button>
               </div>
+            </form>
+          </div>,
+          document.body
+        )}
 
-              <div className="p-6 overflow-y-auto space-y-4">
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-                  <div className="bg-[#1B0738]/75 rounded-2xl p-3 border border-[#FDE68A]/25">
-                    <span className="block text-purple-200">Level 1 Inv.</span>
-                    <span className="font-mono font-bold text-sm text-white tabular-nums">
-                      Rs. {team.level1Volume.toLocaleString()}
-                    </span>
+      {/* Edit User Details Modal */}
+      {typeof document !== 'undefined' &&
+        editUserModal &&
+        createPortal(
+          <div className="fixed inset-0 z-[9500] bg-[#120426]/90 flex items-center justify-center p-4">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!editName.trim() || !editPhone.trim()) return;
+                onUpdateDb({
+                  ...db,
+                  users: db.users.map((u) =>
+                    u.id === editUserModal.id
+                      ? {
+                          ...u,
+                          name: editName.trim(),
+                          phone: normalizePhone(editPhone),
+                          referralCode: editRefCode.trim().toUpperCase() || u.referralCode,
+                          referredByCode: editReferredBy.trim().toUpperCase() || null,
+                          isTeamLeader: editIsLeader,
+                        }
+                      : u
+                  ),
+                });
+                flashNotice(`Updated details for ${editName.trim()}.`);
+                setEditUserModal(null);
+              }}
+              className="bg-[#180534] border border-[#FDE68A]/40 w-full max-w-md rounded-3xl p-6 space-y-4 shadow-2xl"
+            >
+              <h3 className="font-display font-bold text-lg text-[#FDE68A]">
+                Edit User Details · {editUserModal.name}
+              </h3>
+
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-xs font-semibold text-[#FDE68A] mb-1">Full Name</label>
+                  <input
+                    type="text"
+                    required
+                    value={editName}
+                    onChange={(e) => setEditName(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl royal-gaming-input text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-[#FDE68A] mb-1">Phone Number</label>
+                  <input
+                    type="text"
+                    required
+                    value={editPhone}
+                    onChange={(e) => setEditPhone(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl royal-gaming-input font-mono text-sm"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#FDE68A] mb-1">Invite Code</label>
+                    <input
+                      type="text"
+                      required
+                      value={editRefCode}
+                      onChange={(e) => setEditRefCode(e.target.value.toUpperCase())}
+                      className="w-full h-10 px-3 rounded-xl royal-gaming-input font-mono text-sm uppercase"
+                    />
                   </div>
-                  <div className="bg-[#1B0738]/75 rounded-2xl p-3 border border-[#FDE68A]/25">
-                    <span className="block text-purple-200">Level 2 Inv.</span>
-                    <span className="font-mono font-bold text-sm text-white tabular-nums">
-                      Rs. {team.level2Volume.toLocaleString()}
-                    </span>
-                  </div>
-                  <div className="bg-[#1B0738]/75 rounded-2xl p-3 border border-[#FDE68A]/25">
-                    <span className="block text-purple-200">Level 3 Inv.</span>
-                    <span className="font-mono font-bold text-sm text-white tabular-nums">
-                      Rs. {team.level3Volume.toLocaleString()}
-                    </span>
-                  </div>
-                  <div className="bg-amber-500/15 rounded-2xl p-3 border border-[#FDE68A]/50">
-                    <span className="block text-[#FDE68A]">Total Team Inv.</span>
-                    <span className="font-mono font-bold text-sm text-white tabular-nums">
-                      Rs. {team.totalTeamVolume.toLocaleString()}
-                    </span>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#FDE68A] mb-1">Upline Code</label>
+                    <input
+                      type="text"
+                      value={editReferredBy}
+                      onChange={(e) => setEditReferredBy(e.target.value.toUpperCase())}
+                      placeholder="None"
+                      className="w-full h-10 px-3 rounded-xl royal-gaming-input font-mono text-sm uppercase"
+                    />
                   </div>
                 </div>
 
-                {[
-                  { title: 'Level 1 Direct Members', list: team.level1 },
-                  { title: 'Level 2 Members', list: team.level2 },
-                  { title: 'Level 3 Members', list: team.level3 },
-                ].map((grp) => (
-                  <div key={grp.title} className="space-y-2">
-                    <h4 className="font-display font-bold text-sm text-[#FDE68A]">
-                      {grp.title} ({grp.list.length})
-                    </h4>
-                    {grp.list.length === 0 ? (
-                      <p className="text-xs text-purple-200/80">None yet.</p>
-                    ) : (
-                      <div className="rounded-2xl border border-[#FDE68A]/20 bg-[#1B0738]/60 divide-y divide-[#FDE68A]/10 text-xs">
-                        {grp.list.map((m) => (
-                          <div key={m.id} className="px-4 py-2.5 flex justify-between gap-2">
-                            <div>
-                              <span className="font-bold text-white">{m.name}</span>{' '}
-                              <span className="text-purple-200 font-mono">({m.phone})</span>
-                              <span className="block text-[11px] text-purple-300/80">
-                                {m.joinedViaLink ? 'Joined via Referral Link' : 'Manual Invite Code'}
-                              </span>
-                            </div>
-                            <span className="font-mono font-bold text-[#FDE68A] tabular-nums">
-                              Rs. {m.totalInvested.toLocaleString()}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                ))}
+                <label className="flex items-center gap-2 text-xs font-semibold text-white cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={editIsLeader}
+                    onChange={(e) => setEditIsLeader(e.target.checked)}
+                  />
+                  <span>Team Leader Role</span>
+                </label>
               </div>
-            </div>
-          </div>
-        );
-      })()}
 
-      {/* Balance Edit Modal */}
-      {balanceAdjustUser && (
-        <div className="fixed inset-0 z-50 bg-[#120426]/80 backdrop-blur-md flex items-center justify-center p-4">
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              const nextBal = Math.max(0, Number(balanceAdjustAmount));
-              if (!Number.isFinite(nextBal)) return;
-              onUpdateDb({
-                ...db,
-                users: db.users.map((u) =>
-                  u.id === balanceAdjustUser.id ? { ...u, balance: nextBal } : u
-                ),
-              });
-              setBalanceAdjustUser(null);
-              flashNotice(`Updated balance for ${balanceAdjustUser.name}.`);
-            }}
-            className="royal-glass-card w-full max-w-sm rounded-3xl p-6 space-y-4 shadow-2xl"
-          >
-            <h3 className="font-display font-bold text-lg text-[#FDE68A]">
-              Edit Balance · {balanceAdjustUser.name}
-            </h3>
-            <input
-              type="number"
-              required
-              value={balanceAdjustAmount}
-              onChange={(e) => setBalanceAdjustAmount(e.target.value)}
-              className="w-full h-11 px-3.5 rounded-xl royal-gaming-input font-mono text-base font-bold"
-            />
-            <div className="flex gap-2 justify-end">
-              <button
-                type="button"
-                onClick={() => setBalanceAdjustUser(null)}
-                className="px-4 h-10 rounded-xl border border-[#FDE68A]/35 text-xs font-semibold text-purple-100 cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="px-5 h-10 rounded-xl royal-btn-gold text-xs font-bold cursor-pointer"
-              >
-                Save Balance
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+              <div className="flex gap-2 justify-end pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditUserModal(null)}
+                  className="px-4 h-10 rounded-xl border border-[#FDE68A]/35 text-xs font-semibold text-purple-100 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 h-10 rounded-xl royal-btn-gold text-xs font-bold cursor-pointer"
+                >
+                  Save Changes
+                </button>
+              </div>
+            </form>
+          </div>,
+          document.body
+        )}
 
       {/* Screenshot Preview Lightbox */}
-      {previewLightboxUrl && (
-        <div
-          className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/90 backdrop-blur-md"
-          onClick={() => setPreviewLightboxUrl(null)}
-        >
+      {typeof document !== 'undefined' &&
+        previewLightboxUrl &&
+        createPortal(
           <div
-            className="relative max-w-2xl max-h-[90vh] p-2"
-            onClick={(e) => e.stopPropagation()}
+            className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/92"
+            onClick={() => setPreviewLightboxUrl(null)}
           >
-            <button
-              type="button"
-              onClick={() => setPreviewLightboxUrl(null)}
-              className="absolute -top-3 -right-3 w-8 h-8 rounded-full bg-white/20 text-white font-bold flex items-center justify-center hover:bg-white/40 cursor-pointer"
+            <div
+              className="relative max-w-2xl max-h-[90vh] p-2"
+              onClick={(e) => e.stopPropagation()}
             >
-              ✕
-            </button>
-            <img
-              src={sanitizeUrl(previewLightboxUrl)}
-              alt="Screenshot Preview"
-              referrerPolicy="no-referrer"
-              className="max-h-[85vh] max-w-full rounded-2xl object-contain border border-[#FDE68A]/50 shadow-2xl"
-            />
-          </div>
+              <button
+                type="button"
+                onClick={() => setPreviewLightboxUrl(null)}
+                className="absolute -top-3 -right-3 w-8 h-8 rounded-full bg-white/20 text-white font-bold flex items-center justify-center hover:bg-white/40 cursor-pointer"
+              >
+                ✕
+              </button>
+              <ResilientImage
+                src={sanitizeUrl(previewLightboxUrl)}
+                alt="Screenshot Preview"
+                fallbackLabel="Receipt Preview Unavailable"
+                className="max-h-[85vh] max-w-full rounded-2xl object-contain border border-[#FDE68A]/50 shadow-2xl"
+              />
+            </div>
+          </div>,
+          document.body
+        )}
         </div>
-      )}
+      </div>
     </div>
   );
 };

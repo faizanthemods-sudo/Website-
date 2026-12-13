@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AI_ICONS,
   AI_THUMBNAILS,
@@ -10,6 +11,7 @@ import {
   TEAM_PNG_ICONS,
 } from '../lib/assets';
 import { getCachedAssetSrc } from '../lib/assetCache';
+import { sanitizeUrl } from '../lib/imgbb';
 
 type AiIconKey = keyof typeof AI_ICONS;
 export type NavPngIconKey = keyof typeof NAV_PNG_ICONS;
@@ -44,9 +46,10 @@ export const AiIconImage: React.FC<AiIconProps> = ({ name, alt, className = 'w-1
     <img
       src={src}
       alt={alt}
+      decoding="async"
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
-      className={`object-cover rounded-xl shadow-md border border-[#FDE68A]/55 ${className}`}
+      className={`object-cover rounded-xl shadow-sm border border-[#FDE68A]/55 ${className}`}
     />
   );
 };
@@ -82,12 +85,11 @@ export const NavPngIcon: React.FC<NavPngIconProps> = ({
     <img
       src={src}
       alt={alt}
+      decoding="async"
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
-      className={`object-contain select-none transition-all duration-200 ${
-        active
-          ? 'drop-shadow-[0_0_12px_rgba(253,230,138,0.85)] brightness-110'
-          : 'drop-shadow-[0_3px_6px_rgba(12,3,28,0.8)] brightness-95'
+      className={`object-contain select-none transition-transform duration-150 ${
+        active ? 'brightness-110' : 'brightness-95'
       } ${className}`}
     />
   );
@@ -124,13 +126,10 @@ export const DashPngIcon: React.FC<DashPngIconProps> = ({
     <img
       src={src}
       alt={alt}
+      decoding="async"
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
-      className={`object-contain select-none transition-transform duration-200 ${
-        glow
-          ? 'drop-shadow-[0_0_12px_rgba(253,230,138,0.62)]'
-          : 'drop-shadow-[0_3px_8px_rgba(12,3,28,0.75)]'
-      } ${className}`}
+      className={`object-contain select-none ${glow ? 'brightness-105' : ''} ${className}`}
     />
   );
 };
@@ -166,13 +165,10 @@ export const TeamPngIcon: React.FC<TeamPngIconProps> = ({
     <img
       src={src}
       alt={alt}
+      decoding="async"
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
-      className={`object-contain select-none transition-transform duration-200 ${
-        glow
-          ? 'drop-shadow-[0_0_12px_rgba(253,230,138,0.62)]'
-          : 'drop-shadow-[0_3px_8px_rgba(12,3,28,0.75)]'
-      } ${className}`}
+      className={`object-contain select-none ${glow ? 'brightness-105' : ''} ${className}`}
     />
   );
 };
@@ -208,13 +204,10 @@ export const ProofsPngIcon: React.FC<ProofsPngIconProps> = ({
     <img
       src={src}
       alt={alt}
+      decoding="async"
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
-      className={`object-contain select-none transition-transform duration-200 ${
-        glow
-          ? 'drop-shadow-[0_0_12px_rgba(253,230,138,0.62)]'
-          : 'drop-shadow-[0_3px_8px_rgba(12,3,28,0.75)]'
-      } ${className}`}
+      className={`object-contain select-none ${glow ? 'brightness-105' : ''} ${className}`}
     />
   );
 };
@@ -250,13 +243,10 @@ export const MorePngIcon: React.FC<MorePngIconProps> = ({
     <img
       src={src}
       alt={alt}
+      decoding="async"
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
-      className={`object-contain select-none transition-transform duration-200 ${
-        glow
-          ? 'drop-shadow-[0_0_12px_rgba(253,230,138,0.62)]'
-          : 'drop-shadow-[0_3px_8px_rgba(12,3,28,0.75)]'
-      } ${className}`}
+      className={`object-contain select-none ${glow ? 'brightness-105' : ''} ${className}`}
     />
   );
 };
@@ -281,9 +271,10 @@ export const MalikaLogoImage: React.FC<{ className?: string }> = ({
     <img
       src={src}
       alt="Malika Project Official Emblem"
+      decoding="async"
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
-      className={`object-cover rounded-full border-2 border-[#F5C94C]/85 shadow-lg shadow-amber-500/20 ${className}`}
+      className={`object-cover rounded-full border-2 border-[#F5C94C]/85 shadow-md ${className}`}
     />
   );
 };
@@ -669,16 +660,67 @@ export const RoyalSvg: React.FC<{
 
 interface PaymentMethodBrandIconProps {
   methodName: string;
+  logoUrl?: string;
   className?: string;
   showBadgeBorder?: boolean;
 }
 
 export const PaymentMethodBrandIcon: React.FC<PaymentMethodBrandIconProps> = ({
   methodName,
+  logoUrl,
   className = 'w-10 h-10',
   showBadgeBorder = true,
 }) => {
   const normalized = (methodName || '').toLowerCase().trim();
+  const cleanCustomUrl = sanitizeUrl(logoUrl);
+  const hasRealCustomLogo = Boolean(cleanCustomUrl) && cleanCustomUrl !== AI_ICONS.recharge;
+
+  const [imgFailed, setImgFailed] = useState(false);
+  const [resolvedCustomSrc, setResolvedCustomSrc] = useState<string>(() =>
+    hasRealCustomLogo ? getCachedAssetSrc(cleanCustomUrl) : ''
+  );
+
+  React.useEffect(() => {
+    setImgFailed(false);
+    setResolvedCustomSrc(hasRealCustomLogo ? getCachedAssetSrc(cleanCustomUrl) : '');
+  }, [cleanCustomUrl, hasRealCustomLogo]);
+
+  React.useEffect(() => {
+    if (!hasRealCustomLogo || typeof window === 'undefined') return;
+    const syncResolved = () => {
+      const next = getCachedAssetSrc(cleanCustomUrl);
+      setResolvedCustomSrc((prev) => (prev !== next ? next : prev));
+    };
+    window.addEventListener('malika:asset-resolved', syncResolved);
+    return () => window.removeEventListener('malika:asset-resolved', syncResolved);
+  }, [cleanCustomUrl, hasRealCustomLogo]);
+
+  if (hasRealCustomLogo && !imgFailed) {
+    return (
+      <div
+        className={`relative shrink-0 rounded-2xl overflow-hidden flex items-center justify-center select-none bg-white/95 shadow-md ${
+          showBadgeBorder ? 'border border-[#FDE68A]/55' : ''
+        } ${className}`}
+        title={methodName || 'Payment Gateway'}
+      >
+        <img
+          src={resolvedCustomSrc || cleanCustomUrl}
+          alt={methodName || 'Payment Gateway'}
+          decoding="async"
+          referrerPolicy="no-referrer"
+          onError={() => {
+            if (resolvedCustomSrc !== cleanCustomUrl) {
+              setResolvedCustomSrc(cleanCustomUrl);
+            } else {
+              setImgFailed(true);
+            }
+          }}
+          className="w-full h-full object-cover"
+        />
+        <span className="sr-only">{methodName || 'Payment Gateway'}</span>
+      </div>
+    );
+  }
 
   // 1. Easypaisa: Signature Emerald Green + White Modern Badge
   if (normalized.includes('easypaisa') || normalized.includes('easy')) {
@@ -865,34 +907,30 @@ export const PaymentMethodBrandIcon: React.FC<PaymentMethodBrandIconProps> = ({
 export const GiftRainOverlay: React.FC<{ enabled: boolean; percent: number }> = ({ enabled, percent }) => {
   if (!enabled) return null;
 
-  const drops = Array.from({ length: 18 });
+  const drops = Array.from({ length: 14 });
 
   return (
-    <div className="fixed inset-0 pointer-events-none z-[9995] overflow-hidden">
-      {/* Top Banner Notice */}
-      <div className="absolute top-3 left-1/2 -translate-x-1/2 px-4 py-1.5 rounded-full bg-gradient-to-r from-amber-500 to-yellow-400 text-[#1E0B36] font-display font-black text-xs shadow-[0_0_20px_rgba(253,230,138,0.8)] animate-bounce flex items-center gap-2">
+    <div className="fixed inset-0 pointer-events-none z-[45] overflow-hidden">
+      {/* Top Banner Notice cleanly below header */}
+      <div className="absolute top-16 left-1/2 -translate-x-1/2 px-3.5 py-1 rounded-full bg-gradient-to-r from-amber-500 to-yellow-400 text-[#1E0B36] font-display font-black text-[11px] shadow-[0_4px_18px_rgba(253,230,138,0.65)] flex items-center gap-1.5 whitespace-nowrap">
         <span>🎁</span>
-        <span>SPECIAL FESTIVAL DISCOUNT: {percent}% OFF ALL PLANS!</span>
-        <span>🎉</span>
+        <span>FESTIVAL OFFER: {percent}% OFF ALL PLANS!</span>
       </div>
 
       {drops.map((_, i) => {
-        const left = `${(i * 5.5) % 100}%`;
-        const duration = `${3 + (i % 4)}s`;
-        const delay = `${(i * 0.3) % 3}s`;
-        const size = i % 2 === 0 ? 'text-xl' : 'text-2xl';
+        const left = `${(i * 7.2) % 96}%`;
+        const duration = `${4.5 + (i % 4) * 1.1}s`;
+        const delay = `${(i * 0.45) % 4}s`;
         const symbol = i % 3 === 0 ? '🎁' : i % 3 === 1 ? '⭐' : '💰';
 
         return (
           <div
             key={i}
-            className={`absolute top-[-10%] ${size} animate-ping`}
+            className="absolute top-0 text-lg sm:text-xl gift-fall-item"
             style={{
               left,
               animationDuration: duration,
               animationDelay: delay,
-              animationIterationCount: 'infinite',
-              animationName: 'bounce',
             }}
           >
             {symbol}
@@ -900,6 +938,196 @@ export const GiftRainOverlay: React.FC<{ enabled: boolean; percent: number }> = 
         );
       })}
     </div>
+  );
+};
+
+export const PakistanFlagIcon: React.FC<{ className?: string }> = ({
+  className = 'w-6 h-4',
+}) => (
+  <svg
+    viewBox="0 0 28 20"
+    className={`rounded-[3px] shrink-0 overflow-hidden shadow-sm border border-white/25 ${className}`}
+    aria-label="Flag of Pakistan"
+  >
+    <rect width="7" height="20" x="0" y="0" fill="#FFFFFF" />
+    <rect width="21" height="20" x="7" y="0" fill="#01411C" />
+    <circle cx="17.8" cy="10" r="4.6" fill="#FFFFFF" />
+    <circle cx="19.1" cy="9.2" r="3.9" fill="#01411C" />
+    <polygon
+      points="20.6,6.4 21.1,7.8 22.5,7.8 21.4,8.6 21.8,10 20.6,9.1 19.4,10 19.8,8.6 18.7,7.8 20.1,7.8"
+      fill="#FFFFFF"
+    />
+  </svg>
+);
+
+export const PakistanBadge: React.FC<{ className?: string }> = ({ className = '' }) => (
+  <span
+    className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-[#01411C]/90 border border-[#FDE68A]/55 text-[10px] font-bold text-white shadow-sm shrink-0 ${className}`}
+    title="Official Pakistan Edition"
+  >
+    <PakistanFlagIcon className="w-4 h-3 rounded-[2px] border-0 shadow-none" />
+    <span className="tracking-tight text-[#FDE68A]">PK</span>
+  </span>
+);
+
+interface ResilientImageProps {
+  src: string;
+  alt: string;
+  className?: string;
+  onClick?: () => void;
+  fallbackLabel?: string;
+}
+
+export const ResilientImage: React.FC<ResilientImageProps> = ({
+  src,
+  alt,
+  className = '',
+  onClick,
+  fallbackLabel = 'Receipt Preview',
+}) => {
+  const safeSrc = src ? src.trim() : '';
+  const [status, setStatus] = useState<'loading' | 'loaded' | 'error'>('loading');
+  const [retryCount, setRetryCount] = useState(0);
+  const [resolvedSrc, setResolvedSrc] = useState<string>(() =>
+    safeSrc ? getCachedAssetSrc(safeSrc) : ''
+  );
+
+  React.useEffect(() => {
+    setStatus('loading');
+    setRetryCount(0);
+    setResolvedSrc(safeSrc ? getCachedAssetSrc(safeSrc) : '');
+  }, [safeSrc]);
+
+  React.useEffect(() => {
+    if (!safeSrc || typeof window === 'undefined') return;
+    const syncResolved = () => {
+      const next = getCachedAssetSrc(safeSrc);
+      setResolvedSrc((prev) => (prev !== next ? next : prev));
+    };
+    window.addEventListener('malika:asset-resolved', syncResolved);
+    window.addEventListener('malika:poster-cache-updated', syncResolved);
+    return () => {
+      window.removeEventListener('malika:asset-resolved', syncResolved);
+      window.removeEventListener('malika:poster-cache-updated', syncResolved);
+    };
+  }, [safeSrc]);
+
+  if (!safeSrc || status === 'error') {
+    return (
+      <div
+        onClick={onClick}
+        className={`flex flex-col items-center justify-center gap-1.5 bg-gradient-to-br from-[#2B0C59] to-[#16042E] border border-[#FDE68A]/30 text-center p-3 ${className}`}
+      >
+        <span className="w-8 h-8 rounded-full bg-amber-400/20 border border-[#FDE68A]/45 flex items-center justify-center text-[#FDE68A] text-xs font-bold">
+          📷
+        </span>
+        <span className="text-[11px] font-semibold text-[#FDE68A]">{fallbackLabel}</span>
+        {safeSrc && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setStatus('loading');
+              setResolvedSrc(safeSrc);
+              setRetryCount((c) => c + 1);
+            }}
+            className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[10px] font-bold text-white cursor-pointer"
+          >
+            Tap to Retry
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <img
+      key={`${resolvedSrc}_${retryCount}`}
+      src={resolvedSrc || safeSrc}
+      alt={alt}
+      loading="lazy"
+      decoding="async"
+      referrerPolicy="no-referrer"
+      onClick={onClick}
+      onLoad={() => setStatus('loaded')}
+      onError={() => {
+        // If cached blob URL failed, fall back to original URL once before retrying
+        if (resolvedSrc !== safeSrc) {
+          setResolvedSrc(safeSrc);
+          setRetryCount((c) => c + 1);
+          return;
+        }
+        if (retryCount < 1 && safeSrc.startsWith('http')) {
+          setRetryCount((c) => c + 1);
+        } else {
+          setStatus('error');
+        }
+      }}
+      className={className}
+    />
+  );
+};
+
+export const DEFAULT_PLAN_POSTER_URL =
+  '/assets/aistudio/WhatsApp_Image_2026-12-12_at_4.02.18_PM_a50af7fa.jpeg';
+
+interface PlanListPosterModalProps {
+  isOpen: boolean;
+  posterUrl?: string;
+  onClose: () => void;
+}
+
+export const PlanListPosterModal: React.FC<PlanListPosterModalProps> = ({
+  isOpen,
+  posterUrl,
+  onClose,
+}) => {
+  if (!isOpen || typeof document === 'undefined') return null;
+
+  const resolvedSrc = sanitizeUrl(posterUrl || DEFAULT_PLAN_POSTER_URL) || DEFAULT_PLAN_POSTER_URL;
+
+  return createPortal(
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Official Plan List Poster"
+      className="fixed inset-0 z-[9400] bg-black/90 flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
+      onClick={onClose}
+    >
+      <div
+        className="relative w-full max-w-lg rounded-3xl bg-gradient-to-b from-[#2A0959] to-[#130228] border-2 border-[#FDE68A]/70 p-3 sm:p-4 shadow-2xl space-y-3 my-auto page-enter"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between gap-2 px-1">
+          <div className="flex items-center gap-2 min-w-0">
+            <MalikaLogoImage className="w-8 h-8 shrink-0" />
+            <div className="min-w-0">
+              <h3 className="font-display font-bold text-sm sm:text-base text-[#FDE68A] truncate">
+                Official Plan List &amp; Profit Schedule
+              </h3>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 text-white font-bold flex items-center justify-center cursor-pointer shrink-0"
+            aria-label="Close plan list poster"
+          >
+            ✕
+          </button>
+        </div>
+
+        <div className="rounded-2xl overflow-hidden bg-[#120324] border border-[#FDE68A]/35 flex items-center justify-center max-h-[75vh]">
+          <ResilientImage
+            src={resolvedSrc}
+            alt="Malika Project Official Plan List Poster"
+            fallbackLabel="Plan List Poster"
+            className="w-full max-h-[73vh] object-contain"
+          />
+        </div>
+      </div>
+    </div>,
+    document.body
   );
 };
 

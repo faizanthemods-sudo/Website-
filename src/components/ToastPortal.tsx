@@ -114,7 +114,7 @@ export const ToastViewport: React.FC<{ hasHeader?: boolean }> = ({ hasHeader = t
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: -10, scale: 0.96 }}
               transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-              className={`pointer-events-auto w-full rounded-2xl bg-[#220747]/98 backdrop-blur-xl border ${st.border} shadow-2xl shadow-[#0E021F]/90 px-4 py-3 flex items-start gap-3 text-left`}
+              className={`pointer-events-auto w-full rounded-2xl bg-[#220747] border ${st.border} shadow-xl shadow-[#0E021F]/80 px-4 py-3 flex items-start gap-3 text-left`}
             >
               <span
                 className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${st.badgeBg}`}

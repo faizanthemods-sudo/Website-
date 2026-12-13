@@ -1,6 +1,11 @@
 export const OFFICIAL_LOGO_PATH =
   '/assets/aistudio/WhatsApp_Image_2026-12-11_at_1.22.44_PM_cffe2094.jpeg';
 
+export const FAVICON_SVG_PATH = '/favicon.svg';
+export const FAVICON_IMAGE_PATH = '/src/assets/images/malika_crown_favicon_1797148909537.jpg';
+export const DEFAULT_POSTER_IMAGE_PATH =
+  '/assets/aistudio/WhatsApp_Image_2026-12-12_at_4.02.18_PM_a50af7fa.jpeg';
+
 export const AI_ICONS = {
   home: '/src/assets/images/icon_home_crown_1796978338147.jpg',
   recharge: '/src/assets/images/icon_recharge_vault_1796978336938.jpg',
@@ -25,6 +30,8 @@ export const DASH_PNG_ICONS = {
   support: '/src/assets/images/dash_support_crown.png',
   reactor: '/src/assets/images/dash_active_reactor.png',
 } as const;
+
+export const FREE_REWARD_ICON_PATH = DASH_PNG_ICONS.promo;
 
 export const TEAM_PNG_ICONS = {
   qr: '/src/assets/images/team_qr_scanner.png',

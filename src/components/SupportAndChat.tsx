@@ -14,6 +14,7 @@ import type { AppDatabase, AppTab, ChatMessage, ScreenPreferences, User } from '
 import {
   MalikaLogoImage,
   MorePngIcon,
+  ResilientImage,
   RoyalSvg,
   SectionThumbnailBanner,
 } from './RoyalIcons';
@@ -702,10 +703,10 @@ export const LiveChatPage: React.FC<LiveChatPageProps> = ({
                       rel="noopener noreferrer"
                       className="block overflow-hidden rounded-xl border border-white/20 bg-black/30"
                     >
-                      <img
+                      <ResilientImage
                         src={sanitizeUrl(m.imageUrl)}
                         alt="Chat attachment"
-                        referrerPolicy="no-referrer"
+                        fallbackLabel="Attachment"
                         className="max-h-60 w-full object-contain rounded-xl hover:scale-102 transition-transform"
                       />
                     </a>

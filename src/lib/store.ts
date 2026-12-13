@@ -1,3 +1,8 @@
+import {
+  DEFAULT_POSTER_IMAGE_PATH,
+  FREE_REWARD_ICON_PATH,
+} from './assets';
+import { syncDynamicImageCaches, syncPosterAssetCache } from './assetCache';
 import { pullSupabaseState, pushSupabaseState } from './supabase';
 import type {
   AppDatabase,
@@ -7,13 +12,69 @@ import type {
   ScreenPreferences,
   User,
   UserPlan,
+  WithdrawalProof,
 } from '../types';
 
-const DB_STORAGE_KEY = 'malika_project_db_v3';
+const LEGACY_DB_STORAGE_KEY = 'malika_project_db_v3';
+const LEGACY_CHAT_ARCHIVE_PREFIX = 'malika_chat_archive_v3_';
+const LEGACY_ADMIN_CHAT_ARCHIVE_KEY = 'malika_admin_chat_archive_v3';
+
 const SESSION_STORAGE_KEY = 'malika_project_session_v3';
 const SCREEN_PREFS_KEY = 'malika_screen_prefs_v1';
-const CHAT_ARCHIVE_PREFIX = 'malika_chat_archive_v3_';
-const ADMIN_CHAT_ARCHIVE_KEY = 'malika_admin_chat_archive_v3';
+
+// Strict Whitelisted Selective LocalStorage Keys (NO balances, NO passwords, NO tokens, NO full transactions)
+export const CACHE_USER_PROFILE_KEY = 'malika_cache_user_profile_v1';
+export const CACHE_PLANS_KEY = 'malika_cache_plans_v1';
+export const CACHE_ACTIVE_PLANS_KEY = 'malika_cache_active_plans_v1';
+export const CACHE_POSTER_KEY = 'malika_cache_poster_v1';
+export const CACHE_PAYMENT_LOGOS_KEY = 'malika_cache_payment_logos_v1';
+export const CACHE_PROOF_THUMBS_KEY = 'malika_cache_proof_thumbs_v1';
+
+interface CachedUserProfile {
+  id: string;
+  name: string;
+  role: 'user' | 'admin';
+  isTeamLeader: boolean;
+  referralCode: string;
+  whatsappRewardStatus: User['whatsappRewardStatus'];
+}
+
+interface CachedPlansSnapshot {
+  plans: InvestmentPlan[];
+  discountEnabled: boolean;
+  discountPercent: number;
+  minDeposit: number;
+  updatedAt: string;
+}
+
+interface CachedActivePlansSnapshot {
+  userId: string;
+  activePlans: UserPlan[];
+  updatedAt: string;
+}
+
+interface CachedPosterSnapshot {
+  url: string;
+  updatedAt: string;
+}
+
+interface CachedPaymentLogo {
+  id: string;
+  name: string;
+  logoUrl: string;
+  isAvailable: boolean;
+}
+
+interface CachedProofThumbnail {
+  id: string;
+  userId: string;
+  userName: string;
+  screenshotUrl: string;
+  comment: string;
+  rewardAmount: number;
+  status: 'approved';
+  createdAt: string;
+}
 
 const TWO_HOURS_MS = 120 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -89,6 +150,7 @@ export function getDefaultSettings(): PlatformSettings {
     teamLeader24hTarget: 5000,
     discountEnabled: false,
     discountPercent: 10,
+    planListPosterUrl: DEFAULT_POSTER_IMAGE_PATH,
     withdrawalRules: [
       'You must have at least one active investment plan before submitting a withdrawal.',
       'Bind your payout account accurately before placing a withdrawal request.',
@@ -115,43 +177,288 @@ function createCleanInitialDatabase(): AppDatabase {
   };
 }
 
-export function loadDatabase(): AppDatabase {
+function safeReadJson<T>(key: string): T | null {
   try {
-    const raw = localStorage.getItem(DB_STORAGE_KEY);
-    if (!raw) {
-      return createCleanInitialDatabase();
-    }
-    const parsed = JSON.parse(raw) as AppDatabase;
-    return {
-      ...createCleanInitialDatabase(),
-      ...parsed,
-      settings: {
-        ...getDefaultSettings(),
-        ...(parsed.settings || {}),
-      },
-    };
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    return JSON.parse(raw) as T;
   } catch {
-    return createCleanInitialDatabase();
+    return null;
   }
 }
 
-export function saveDatabase(db: AppDatabase, prevDb?: AppDatabase | null): void {
+function safeWriteJsonIfChanged(key: string, payload: unknown, signatureOverride?: string): boolean {
   try {
-    localStorage.setItem(DB_STORAGE_KEY, JSON.stringify(db));
+    const nextSig = signatureOverride ?? JSON.stringify(payload);
+    const prevRaw = localStorage.getItem(key);
+    if (prevRaw && signatureOverride === undefined && prevRaw === nextSig) {
+      return false;
+    }
+    if (prevRaw && signatureOverride !== undefined) {
+      const prevParsed = JSON.parse(prevRaw) as { _sig?: string };
+      if (prevParsed._sig === signatureOverride) {
+        return false;
+      }
+      localStorage.setItem(key, JSON.stringify({ ...(payload as object), _sig: signatureOverride }));
+      return true;
+    }
+    localStorage.setItem(key, JSON.stringify(payload));
+    return true;
   } catch {
-    // Ignore storage quota warning
+    return false;
   }
+}
+
+/**
+ * Purges legacy full-DB and chat keys that previously contained balances, passwordHashes, or tokens.
+ */
+export function purgeLegacySensitiveStorage(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.removeItem(LEGACY_DB_STORAGE_KEY);
+    localStorage.removeItem(LEGACY_ADMIN_CHAT_ARCHIVE_KEY);
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(LEGACY_CHAT_ARCHIVE_PREFIX)) {
+        keysToRemove.push(k);
+      }
+    }
+    keysToRemove.forEach((k) => localStorage.removeItem(k));
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+/**
+ * Smart Selective Cache Synchronization:
+ * Only updates the exact cache slice that changed (Poster OR Plans OR Active Plans OR User Name OR Logos/Proofs).
+ * NEVER saves user balances, password hashes, tokens, API keys, or full transaction records in localStorage.
+ */
+export function syncSelectiveCaches(db: AppDatabase, authUserId?: string | null): void {
+  if (typeof window === 'undefined') return;
+
+  // 1. Poster Image Cache (updates ONLY poster when Admin changes poster URL)
+  const nextPosterUrl = (db.settings.planListPosterUrl || DEFAULT_POSTER_IMAGE_PATH).trim();
+  const prevPoster = safeReadJson<CachedPosterSnapshot>(CACHE_POSTER_KEY);
+  if (!prevPoster || prevPoster.url !== nextPosterUrl) {
+    try {
+      localStorage.setItem(
+        CACHE_POSTER_KEY,
+        JSON.stringify({ url: nextPosterUrl, updatedAt: new Date().toISOString() } satisfies CachedPosterSnapshot)
+      );
+    } catch {
+      // Ignore
+    }
+    void syncPosterAssetCache(nextPosterUrl, prevPoster?.url);
+  }
+
+  // 2. Currently Available Plans + Discount Settings (updates ONLY when Plans or Discount change)
+  const availablePlans = db.plans.filter((p) => p.isActive);
+  const plansSig = JSON.stringify({
+    plans: availablePlans,
+    discountEnabled: Boolean(db.settings.discountEnabled),
+    discountPercent: Number(db.settings.discountPercent || 0),
+    minDeposit: Number(db.settings.minDeposit || 0),
+  });
+  safeWriteJsonIfChanged(
+    CACHE_PLANS_KEY,
+    {
+      plans: availablePlans,
+      discountEnabled: Boolean(db.settings.discountEnabled),
+      discountPercent: Number(db.settings.discountPercent || 0),
+      minDeposit: Number(db.settings.minDeposit || 0),
+      updatedAt: new Date().toISOString(),
+    } satisfies CachedPlansSnapshot,
+    plansSig
+  );
+
+  // 3. Authenticated User Safe Display Profile (Name & role ONLY — NO balance, NO phone, NO passwordHash)
+  const resolvedUserId = authUserId ?? loadSession().authUserId;
+  const authUser = resolvedUserId ? db.users.find((u) => u.id === resolvedUserId) : null;
+  if (authUser) {
+    const safeProfile: CachedUserProfile = {
+      id: authUser.id,
+      name: authUser.name,
+      role: authUser.role,
+      isTeamLeader: authUser.isTeamLeader,
+      referralCode: authUser.referralCode,
+      whatsappRewardStatus: authUser.whatsappRewardStatus,
+    };
+    safeWriteJsonIfChanged(CACHE_USER_PROFILE_KEY, safeProfile);
+
+    // 4. Active Plans Basic Info for current user (NO balance or private ledger)
+    const activeBasicPlans: UserPlan[] = db.userPlans
+      .filter((up) => up.userId === authUser.id && up.status === 'active')
+      .map((up) => ({
+        id: up.id,
+        userId: up.userId,
+        planId: up.planId,
+        planName: up.planName,
+        investedAmount: up.investedAmount,
+        dailyProfit: up.dailyProfit,
+        neverExpire: up.neverExpire,
+        firstIncomeMode: up.firstIncomeMode,
+        activatedAt: up.activatedAt,
+        nextPayoutAt: up.nextPayoutAt,
+        lastPayoutAt: up.lastPayoutAt,
+        expiresAt: up.expiresAt,
+        totalCyclesPaid: up.totalCyclesPaid,
+        status: up.status,
+        activatedByAdmin: up.activatedByAdmin,
+        isLeaderPlan: up.isLeaderPlan,
+        teamLeaderTarget: up.teamLeaderTarget,
+        targetDeadline: up.targetDeadline,
+        targetAchieved: up.targetAchieved,
+      }));
+
+    const activeSig = JSON.stringify({ userId: authUser.id, activePlans: activeBasicPlans });
+    safeWriteJsonIfChanged(
+      CACHE_ACTIVE_PLANS_KEY,
+      {
+        userId: authUser.id,
+        activePlans: activeBasicPlans,
+        updatedAt: new Date().toISOString(),
+      } satisfies CachedActivePlansSnapshot,
+      activeSig
+    );
+  } else if (resolvedUserId === null) {
+    try {
+      localStorage.removeItem(CACHE_USER_PROFILE_KEY);
+      localStorage.removeItem(CACHE_ACTIVE_PLANS_KEY);
+    } catch {
+      // Ignore
+    }
+  }
+
+  // 5. Payment Method Logos & Approved Proof Thumbnails (Public Visual Assets Only)
+  const logoItems: CachedPaymentLogo[] = db.paymentMethods.map((m) => ({
+    id: m.id,
+    name: m.name,
+    logoUrl: m.logoUrl || '',
+    isAvailable: m.isAvailable,
+  }));
+  const logosChanged = safeWriteJsonIfChanged(CACHE_PAYMENT_LOGOS_KEY, logoItems);
+
+  const proofThumbs: CachedProofThumbnail[] = db.proofs
+    .filter((p) => p.status === 'approved' && Boolean(p.screenshotUrl))
+    .slice(0, 60)
+    .map((p) => ({
+      id: p.id,
+      userId: p.userId,
+      userName: p.userName,
+      screenshotUrl: p.screenshotUrl,
+      comment: p.comment,
+      rewardAmount: p.rewardAmount,
+      status: 'approved',
+      createdAt: p.createdAt,
+    }));
+  const proofsChanged = safeWriteJsonIfChanged(CACHE_PROOF_THUMBS_KEY, proofThumbs);
+
+  if (logosChanged || proofsChanged) {
+    const mediaUrls = [
+      FREE_REWARD_ICON_PATH,
+      ...logoItems.map((m) => m.logoUrl),
+      ...proofThumbs.map((p) => p.screenshotUrl),
+    ].filter(Boolean);
+    void syncDynamicImageCaches(mediaUrls);
+  }
+}
+
+export function loadDatabase(): AppDatabase {
+  purgeLegacySensitiveStorage();
+  const base = createCleanInitialDatabase();
+
+  try {
+    const session = loadSession();
+    const cachedProfile = safeReadJson<CachedUserProfile>(CACHE_USER_PROFILE_KEY);
+    const cachedPlans = safeReadJson<CachedPlansSnapshot>(CACHE_PLANS_KEY);
+    const cachedActivePlans = safeReadJson<CachedActivePlansSnapshot>(CACHE_ACTIVE_PLANS_KEY);
+    const cachedPoster = safeReadJson<CachedPosterSnapshot>(CACHE_POSTER_KEY);
+    const cachedProofs = safeReadJson<CachedProofThumbnail[]>(CACHE_PROOF_THUMBS_KEY);
+
+    if (cachedProfile && session.authUserId && cachedProfile.id === session.authUserId) {
+      base.users = [
+        {
+          id: cachedProfile.id,
+          name: cachedProfile.name,
+          phone: '',
+          passwordHash: '',
+          role: cachedProfile.role,
+          isTeamLeader: Boolean(cachedProfile.isTeamLeader),
+          referralCode: cachedProfile.referralCode,
+          referredByCode: null,
+          joinedViaLink: false,
+          balance: 0,
+          totalInvested: 0,
+          totalEarned: 0,
+          totalWithdrawn: 0,
+          referralCommissionEarned: 0,
+          taskRewardEarned: 0,
+          whatsappRewardStatus: cachedProfile.whatsappRewardStatus || 'none',
+          createdAt: '',
+        },
+      ];
+    }
+
+    if (cachedPlans && Array.isArray(cachedPlans.plans)) {
+      base.plans = cachedPlans.plans;
+      base.settings = {
+        ...base.settings,
+        discountEnabled: Boolean(cachedPlans.discountEnabled),
+        discountPercent: Number(cachedPlans.discountPercent || 10),
+        minDeposit: Number(cachedPlans.minDeposit || base.settings.minDeposit),
+      };
+    }
+
+    if (
+      cachedActivePlans &&
+      session.authUserId &&
+      cachedActivePlans.userId === session.authUserId &&
+      Array.isArray(cachedActivePlans.activePlans)
+    ) {
+      base.userPlans = cachedActivePlans.activePlans;
+    }
+
+    if (cachedPoster?.url) {
+      base.settings = {
+        ...base.settings,
+        planListPosterUrl: cachedPoster.url,
+      };
+    }
+
+    if (Array.isArray(cachedProofs)) {
+      base.proofs = cachedProofs as WithdrawalProof[];
+    }
+
+    const cachedPaymentLogos = safeReadJson<CachedPaymentLogo[]>(CACHE_PAYMENT_LOGOS_KEY);
+    if (Array.isArray(cachedPaymentLogos) && cachedPaymentLogos.length > 0) {
+      base.paymentMethods = cachedPaymentLogos.map((m) => ({
+        id: m.id,
+        name: m.name,
+        logoUrl: m.logoUrl || '',
+        accountNumber: '',
+        holderName: '',
+        isAvailable: Boolean(m.isAvailable),
+        createdAt: '',
+      }));
+    }
+  } catch {
+    return base;
+  }
+
+  return base;
+}
+
+export function saveDatabase(db: AppDatabase, prevDb?: AppDatabase | null): void {
+  syncSelectiveCaches(db);
   void pushSupabaseState(db, prevDb);
 }
 
 export async function hydrateDatabaseFromSupabase(): Promise<AppDatabase | null> {
   const remote = await pullSupabaseState(getDefaultSettings());
   if (remote) {
-    try {
-      localStorage.setItem(DB_STORAGE_KEY, JSON.stringify(remote));
-    } catch {
-      // Ignore
-    }
+    syncSelectiveCaches(remote);
     return remote;
   }
   return null;
@@ -360,13 +667,15 @@ export function activateUserPlan(
     userId: string;
     plan: InvestmentPlan;
     neverExpireOverride?: boolean;
+    investedAmountOverride?: number;
     activatedByAdmin: boolean;
   }
 ): AppDatabase {
-  const { userId, plan, neverExpireOverride, activatedByAdmin } = params;
+  const { userId, plan, neverExpireOverride, investedAmountOverride, activatedByAdmin } = params;
   const nowMs = Date.now();
   const isLifetime = neverExpireOverride ?? plan.neverExpire;
   const isInstant = plan.firstIncomeMode === 'instant';
+  const effectiveInvested = Math.max(0, Number(investedAmountOverride ?? plan.price) || 0);
 
   const nextPayoutMs = nowMs + DAY_MS;
   const expiresAt = isLifetime ? null : new Date(nowMs + plan.durationDays * DAY_MS).toISOString();
@@ -376,7 +685,7 @@ export function activateUserPlan(
     userId,
     planId: plan.id,
     planName: plan.name,
-    investedAmount: plan.price,
+    investedAmount: effectiveInvested,
     dailyProfit: plan.dailyProfit,
     neverExpire: isLifetime,
     firstIncomeMode: plan.firstIncomeMode,
@@ -398,7 +707,7 @@ export function activateUserPlan(
     const instantCredit = isInstant ? plan.dailyProfit : 0;
     users[targetIdx] = {
       ...target,
-      totalInvested: target.totalInvested + plan.price,
+      totalInvested: target.totalInvested + effectiveInvested,
       balance: target.balance + instantCredit,
       totalEarned: target.totalEarned + instantCredit,
     };
@@ -416,21 +725,27 @@ export function activateUserPlan(
     }
 
     const rates = [
-      { level: 1, pct: db.settings.level1Percent },
-      { level: 2, pct: db.settings.level2Percent },
-      { level: 3, pct: db.settings.level3Percent },
+      { level: 1, pct: Number(db.settings.level1Percent) || 0 },
+      { level: 2, pct: Number(db.settings.level2Percent) || 0 },
+      { level: 3, pct: Number(db.settings.level3Percent) || 0 },
     ];
 
-    let currentRefCode = target.referredByCode;
+    const visitedUserIds = new Set<string>([target.id]);
+    let currentRefCode = target.referredByCode?.trim() || null;
+
     for (const { level, pct } of rates) {
       if (!currentRefCode) break;
+      const normalizedRef = currentRefCode.trim().toUpperCase();
       const uplineIdx = users.findIndex(
-        (u) => u.referralCode.toUpperCase() === currentRefCode!.toUpperCase()
+        (u) => u.referralCode.trim().toUpperCase() === normalizedRef
       );
       if (uplineIdx === -1) break;
 
       const upline = users[uplineIdx];
-      const commission = Math.round((plan.price * pct) / 100);
+      if (visitedUserIds.has(upline.id)) break;
+      visitedUserIds.add(upline.id);
+
+      const commission = Math.round((effectiveInvested * pct) / 100);
       if (commission > 0) {
         users[uplineIdx] = {
           ...upline,
@@ -444,11 +759,11 @@ export function activateUserPlan(
           type: 'referral_commission',
           title: `Level ${level} Commission (${target.name})`,
           amount: commission,
-          meta: `${pct}% of Rs. ${plan.price.toLocaleString()} plan activation`,
+          meta: `${pct}% of Rs. ${effectiveInvested.toLocaleString()} plan activation`,
           createdAt: new Date(nowMs).toISOString(),
         });
       }
-      currentRefCode = upline.referredByCode;
+      currentRefCode = upline.referredByCode?.trim() || null;
     }
   }
 
@@ -643,38 +958,24 @@ export function getTeamDownline(db: AppDatabase, user: User): DownlineLevelData 
   };
 }
 
+// Keep live chat archives strictly in runtime memory (never saved to localStorage)
+const memoryUserChatArchives = new Map<string, ChatMessage[]>();
+let memoryAdminChatArchive: Record<string, ChatMessage[]> = {};
+
 export function loadUserChatArchive(userId: string): ChatMessage[] {
-  try {
-    const raw = localStorage.getItem(`${CHAT_ARCHIVE_PREFIX}${userId}`);
-    return raw ? (JSON.parse(raw) as ChatMessage[]) : [];
-  } catch {
-    return [];
-  }
+  return memoryUserChatArchives.get(userId) || [];
 }
 
 export function saveUserChatArchive(userId: string, messages: ChatMessage[]): void {
-  try {
-    localStorage.setItem(`${CHAT_ARCHIVE_PREFIX}${userId}`, JSON.stringify(messages));
-  } catch {
-    // Ignore
-  }
+  memoryUserChatArchives.set(userId, messages);
 }
 
 export function loadAdminChatArchive(): Record<string, ChatMessage[]> {
-  try {
-    const raw = localStorage.getItem(ADMIN_CHAT_ARCHIVE_KEY);
-    return raw ? (JSON.parse(raw) as Record<string, ChatMessage[]>) : {};
-  } catch {
-    return {};
-  }
+  return memoryAdminChatArchive;
 }
 
 export function saveAdminChatArchive(map: Record<string, ChatMessage[]>): void {
-  try {
-    localStorage.setItem(ADMIN_CHAT_ARCHIVE_KEY, JSON.stringify(map));
-  } catch {
-    // Ignore
-  }
+  memoryAdminChatArchive = { ...map };
 }
 
 export function purgeExpiredRelayMessages(db: AppDatabase): { db: AppDatabase; purged: boolean } {

@@ -11,9 +11,16 @@
   html,
   body {
     font-family: var(--font-sans);
-    scroll-behavior: smooth;
     background-color: #1b0738;
     color: #f8f5ff;
+    overflow-x: clip;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button,
+  a,
+  label {
+    touch-action: manipulation;
   }
 
   h1,
@@ -34,7 +41,6 @@
 }
 
 @layer components {
-  /* Gaming-Royal Gradients (Deep Amethyst + Antique Neon Gold — Never Flat Black, Never Washed White) */
   .royal-gold-gradient {
     background: linear-gradient(135deg, #b47b0c 0%, #f5c94c 48%, #d49412 100%);
   }
@@ -42,46 +48,42 @@
   .royal-purple-gradient {
     background: linear-gradient(
       135deg,
-      rgba(67, 16, 122, 0.94) 0%,
-      rgba(107, 33, 168, 0.92) 50%,
-      rgba(126, 34, 206, 0.9) 100%
+      rgba(67, 16, 122, 0.96) 0%,
+      rgba(107, 33, 168, 0.95) 50%,
+      rgba(126, 34, 206, 0.94) 100%
     );
   }
 
   .royal-glass-card {
-    background: linear-gradient(155deg, rgba(48, 16, 92, 0.88) 0%, rgba(28, 8, 58, 0.92) 100%);
-    backdrop-filter: blur(18px);
-    -webkit-backdrop-filter: blur(18px);
-    border: 1px solid rgba(245, 201, 76, 0.38);
+    background: linear-gradient(155deg, rgba(46, 15, 88, 0.96) 0%, rgba(25, 7, 52, 0.98) 100%);
+    border: 1px solid rgba(245, 201, 76, 0.36);
     box-shadow:
-      0 16px 38px -14px rgba(14, 3, 32, 0.72),
-      inset 0 1px 0 rgba(253, 230, 138, 0.24);
+      0 8px 20px -10px rgba(10, 2, 24, 0.65),
+      inset 0 1px 0 rgba(253, 230, 138, 0.18);
     color: #f8f5ff;
   }
 
   .royal-velvet-card {
     background:
-      radial-gradient(circle at top right, rgba(253, 230, 138, 0.22), transparent 45%),
+      radial-gradient(circle at top right, rgba(253, 230, 138, 0.16), transparent 45%),
       linear-gradient(
         135deg,
-        rgba(61, 12, 112, 0.92) 0%,
-        rgba(92, 24, 154, 0.88) 52%,
-        rgba(118, 34, 184, 0.86) 100%
+        rgba(58, 12, 106, 0.97) 0%,
+        rgba(88, 22, 148, 0.96) 52%,
+        rgba(108, 30, 170, 0.95) 100%
       );
-    backdrop-filter: blur(18px);
-    -webkit-backdrop-filter: blur(18px);
-    border: 1px solid rgba(253, 230, 138, 0.52);
+    border: 1px solid rgba(253, 230, 138, 0.48);
     box-shadow:
-      0 20px 44px -14px rgba(24, 5, 52, 0.75),
-      0 0 28px -8px rgba(212, 175, 55, 0.32);
+      0 10px 22px -10px rgba(18, 4, 42, 0.7),
+      inset 0 1px 0 rgba(253, 230, 138, 0.22);
     color: #ffffff;
   }
 
   .royal-gaming-input {
-    background: rgba(24, 7, 51, 0.78);
+    background: rgba(24, 7, 51, 0.9);
     border: 1px solid rgba(212, 175, 55, 0.46);
     color: #ffffff;
-    transition: border-color 0.18s ease, box-shadow 0.18s ease, background-color 0.18s ease;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
   }
 
   .royal-gaming-input::placeholder {
@@ -90,64 +92,51 @@
 
   .royal-gaming-input:focus {
     outline: none;
-    background: rgba(34, 10, 72, 0.9);
+    background: rgba(34, 10, 72, 0.97);
     border-color: #fde68a;
-    box-shadow: 0 0 0 3px rgba(212, 175, 55, 0.24), 0 0 18px -4px rgba(168, 85, 247, 0.58);
+    box-shadow: 0 0 0 3px rgba(212, 175, 55, 0.24);
   }
 
   .royal-btn-glow {
     background: linear-gradient(
-      135deg,
-      rgba(91, 33, 182, 0.92) 0%,
-      rgba(126, 34, 206, 0.9) 55%,
-      rgba(147, 51, 234, 0.88) 100%
+      100deg,
+      rgba(91, 33, 182, 0.96) 0%,
+      rgba(126, 34, 206, 0.95) 55%,
+      rgba(147, 51, 234, 0.94) 100%
     );
-    backdrop-filter: blur(10px);
-    border: 1px solid rgba(253, 230, 138, 0.55);
-    box-shadow:
-      0 10px 26px -10px rgba(168, 85, 247, 0.65),
-      0 0 14px -4px rgba(253, 230, 138, 0.35);
+    border: 1px solid rgba(253, 230, 138, 0.52);
+    box-shadow: 0 4px 14px -6px rgba(168, 85, 247, 0.55);
     color: #ffffff;
-    transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.18s ease, filter 0.18s ease;
+    transition: transform 0.14s ease, filter 0.14s ease;
   }
 
   .royal-btn-glow:hover:not(:disabled) {
-    transform: translateY(-1px);
-    box-shadow:
-      0 14px 30px -8px rgba(168, 85, 247, 0.8),
-      0 0 22px -4px rgba(253, 230, 138, 0.58);
-    filter: brightness(1.06);
+    filter: brightness(1.07);
   }
 
   .royal-btn-glow:active:not(:disabled) {
-    transform: scale(0.98);
+    transform: scale(0.97);
   }
 
   .royal-btn-gold {
     background: linear-gradient(
-      135deg,
-      rgba(217, 119, 6, 0.96) 0%,
+      128deg,
+      rgba(217, 119, 6, 0.98) 0%,
       rgba(250, 204, 21, 0.98) 50%,
-      rgba(234, 179, 8, 0.96) 100%
+      rgba(234, 179, 8, 0.98) 100%
     );
-    border: 1px solid rgba(254, 243, 199, 0.82);
-    box-shadow:
-      0 10px 26px -10px rgba(245, 158, 11, 0.68),
-      0 0 16px -4px rgba(253, 230, 138, 0.5);
+    border: 1px solid rgba(254, 243, 199, 0.85);
+    box-shadow: 0 4px 14px -6px rgba(245, 158, 11, 0.58);
     color: #1e073b;
-    transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.18s ease, filter 0.18s ease;
+    transition: transform 0.14s ease, filter 0.14s ease;
   }
 
   .royal-btn-gold:hover:not(:disabled) {
-    transform: translateY(-1px);
-    box-shadow:
-      0 14px 30px -8px rgba(245, 158, 11, 0.85),
-      0 0 24px -4px rgba(253, 230, 138, 0.7);
     filter: brightness(1.04);
   }
 
   .royal-btn-gold:active:not(:disabled) {
-    transform: scale(0.98);
+    transform: scale(0.97);
   }
 
   .neon-border-wrap {
@@ -155,97 +144,56 @@
     overflow: hidden;
     padding: 1.5px;
     border-radius: 1.25rem;
-  }
-
-  .neon-border-wrap::before {
-    content: "";
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    width: max(220%, 1100px);
-    aspect-ratio: 1 / 1;
-    background: conic-gradient(
-      from 0deg,
-      transparent 0deg,
-      rgba(253, 230, 138, 0.92) 55deg,
-      rgba(192, 132, 252, 0.95) 110deg,
-      transparent 175deg,
-      transparent 230deg,
-      rgba(245, 158, 11, 0.9) 290deg,
-      rgba(168, 85, 247, 0.85) 330deg,
-      transparent 360deg
+    background: linear-gradient(
+      135deg,
+      rgba(253, 230, 138, 0.68) 0%,
+      rgba(168, 85, 247, 0.52) 50%,
+      rgba(245, 158, 11, 0.7) 100%
     );
-    animation: neonSweepRotate 4.8s linear infinite;
-    pointer-events: none;
   }
 
-  .neon-border-static::before {
-    animation: none;
-    background: linear-gradient(135deg, rgba(253, 230, 138, 0.48), rgba(168, 85, 247, 0.48));
-    width: 100%;
-    height: 100%;
-    aspect-ratio: auto;
-    top: 0;
-    left: 0;
-    transform: none;
+  .neon-border-static {
+    background: linear-gradient(135deg, rgba(253, 230, 138, 0.42), rgba(168, 85, 247, 0.42));
   }
 
   .neon-border-inner {
     position: relative;
     z-index: 1;
     border-radius: calc(1.25rem - 1.5px);
-    background: linear-gradient(155deg, rgba(44, 14, 86, 0.92) 0%, rgba(27, 8, 56, 0.95) 100%);
-    backdrop-filter: blur(16px);
-    -webkit-backdrop-filter: blur(16px);
+    background: linear-gradient(155deg, rgba(44, 14, 86, 0.97) 0%, rgba(26, 7, 54, 0.99) 100%);
     color: #f8f5ff;
   }
 
-  /* Glowing Royal Header & Gaming Bottom Dock */
   .royal-header-shell {
     background:
-      radial-gradient(ellipse 60% 120% at 15% 0%, rgba(168, 85, 247, 0.28), transparent 65%),
-      radial-gradient(ellipse 45% 120% at 85% 0%, rgba(245, 201, 76, 0.2), transparent 65%),
-      linear-gradient(180deg, rgba(35, 8, 74, 0.94) 0%, rgba(24, 6, 53, 0.9) 100%);
-    backdrop-filter: blur(22px);
-    -webkit-backdrop-filter: blur(22px);
+      radial-gradient(ellipse 60% 120% at 15% 0%, rgba(168, 85, 247, 0.22), transparent 65%),
+      radial-gradient(ellipse 45% 120% at 85% 0%, rgba(245, 201, 76, 0.16), transparent 65%),
+      linear-gradient(180deg, #24084b 0%, #190536 100%);
     box-shadow:
-      0 12px 38px -10px rgba(10, 2, 26, 0.85),
-      0 2px 24px -6px rgba(168, 85, 247, 0.35),
-      inset 0 1px 0 rgba(253, 230, 138, 0.28);
+      0 6px 18px -8px rgba(8, 2, 20, 0.8),
+      inset 0 1px 0 rgba(253, 230, 138, 0.22);
   }
 
   .royal-header-beam {
     position: relative;
     overflow: hidden;
-  }
-
-  .royal-header-beam::after {
-    content: "";
-    position: absolute;
-    inset: 0;
     background: linear-gradient(
       90deg,
-      transparent 0%,
-      rgba(192, 132, 252, 0.35) 20%,
-      rgba(253, 230, 138, 0.95) 50%,
-      rgba(192, 132, 252, 0.35) 80%,
-      transparent 100%
+      rgba(168, 85, 247, 0.25) 0%,
+      rgba(253, 230, 138, 0.72) 50%,
+      rgba(168, 85, 247, 0.25) 100%
     );
-    background-size: 200% 100%;
-    animation: royalBeamSlide 5.5s linear infinite;
   }
 
   .royal-bottom-dock {
     background:
-      radial-gradient(ellipse 80% 90% at 50% 0%, rgba(147, 51, 234, 0.32), transparent 70%),
-      linear-gradient(180deg, rgba(46, 11, 98, 0.95) 0%, rgba(24, 5, 56, 0.98) 100%);
-    backdrop-filter: blur(24px);
-    -webkit-backdrop-filter: blur(24px);
+      radial-gradient(ellipse 80% 90% at 50% 0%, rgba(147, 51, 234, 0.24), transparent 70%),
+      linear-gradient(180deg, #2d0b5e 0%, #170435 100%);
     border: 1px solid rgba(253, 230, 138, 0.42);
     box-shadow:
-      0 -8px 34px -8px rgba(147, 51, 234, 0.5),
-      0 14px 36px -8px rgba(8, 2, 20, 0.95),
-      inset 0 1px 0 rgba(254, 243, 199, 0.32);
+      0 -4px 16px -6px rgba(147, 51, 234, 0.4),
+      0 8px 20px -6px rgba(8, 2, 20, 0.9),
+      inset 0 1px 0 rgba(254, 243, 199, 0.26);
   }
 
   .royal-brand-shine {
@@ -256,25 +204,19 @@
       #fde68a 60%,
       #d97706 100%
     );
-    background-size: 220% auto;
     -webkit-background-clip: text;
     background-clip: text;
     color: transparent;
-    animation: royalGoldSheen 6s ease-in-out infinite;
-    filter: drop-shadow(0 0 10px rgba(253, 230, 138, 0.32));
   }
 
   .royal-glow-panel {
     background:
-      radial-gradient(circle at 12% 10%, rgba(168, 85, 247, 0.24), transparent 46%),
-      radial-gradient(circle at 88% 88%, rgba(245, 158, 11, 0.16), transparent 48%),
-      linear-gradient(155deg, rgba(44, 13, 89, 0.94) 0%, rgba(23, 6, 52, 0.97) 100%);
-    backdrop-filter: blur(18px);
-    -webkit-backdrop-filter: blur(18px);
+      radial-gradient(circle at 12% 10%, rgba(168, 85, 247, 0.16), transparent 46%),
+      radial-gradient(circle at 88% 88%, rgba(245, 158, 11, 0.12), transparent 48%),
+      linear-gradient(155deg, rgba(42, 12, 84, 0.97) 0%, rgba(22, 6, 48, 0.99) 100%);
     box-shadow:
-      0 18px 44px -14px rgba(10, 2, 26, 0.85),
-      0 0 28px -8px rgba(168, 85, 247, 0.38),
-      inset 0 1px 0 rgba(254, 243, 199, 0.22);
+      0 8px 20px -10px rgba(8, 2, 22, 0.7),
+      inset 0 1px 0 rgba(254, 243, 199, 0.16);
   }
 
   .royal-sheen-btn {
@@ -282,55 +224,56 @@
     overflow: hidden;
   }
 
-  .royal-sheen-btn::after {
-    content: "";
-    position: absolute;
-    top: -40%;
-    left: -60%;
-    width: 45%;
-    height: 180%;
-    background: linear-gradient(
-      105deg,
-      transparent 0%,
-      rgba(255, 255, 255, 0.26) 50%,
-      transparent 100%
-    );
-    transform: skewX(-18deg);
-    transition: transform 0.65s cubic-bezier(0.16, 1, 0.3, 1);
-    pointer-events: none;
+  .admin-shell .royal-glass-card {
+    background: #180534;
+    border: 1px solid rgba(253, 230, 138, 0.24);
+    box-shadow: 0 6px 16px -6px rgba(6, 1, 16, 0.45);
   }
 
-  .royal-sheen-btn:hover::after {
-    transform: translateX(360%) skewX(-18deg);
+  .admin-shell .royal-velvet-card {
+    background: linear-gradient(135deg, #2d0b5a 0%, #1d063e 100%);
+    border: 1px solid rgba(253, 230, 138, 0.32);
+    box-shadow: 0 6px 16px -6px rgba(6, 1, 16, 0.45);
   }
 }
 
-@keyframes neonSweepRotate {
+@keyframes pageFadeEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.page-enter {
+  animation: pageFadeEnter 150ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+@keyframes giftFall {
   0% {
-    transform: translate(-50%, -50%) rotate(0deg);
+    transform: translate3d(0, -40px, 0) rotate(0deg);
+    opacity: 0;
+  }
+  12% {
+    opacity: 0.95;
+  }
+  88% {
+    opacity: 0.95;
   }
   100% {
-    transform: translate(-50%, -50%) rotate(360deg);
+    transform: translate3d(0, 105vh, 0) rotate(24deg);
+    opacity: 0;
   }
 }
 
-@keyframes royalBeamSlide {
-  0% {
-    background-position: 200% 0;
-  }
-  100% {
-    background-position: -200% 0;
-  }
-}
-
-@keyframes royalGoldSheen {
-  0%,
-  100% {
-    background-position: 0% 50%;
-  }
-  50% {
-    background-position: 100% 50%;
-  }
+.gift-fall-item {
+  animation-name: giftFall;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+  will-change: transform, opacity;
 }
 
 .pb-safe {
@@ -342,9 +285,11 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .neon-border-wrap::before,
-  .royal-header-beam::after,
-  .royal-brand-shine {
+  .gift-fall-item {
+    animation: none;
+    display: none;
+  }
+  .page-enter {
     animation: none;
   }
 }

@@ -49,7 +49,11 @@ export function getSupabaseDiagnostics(): SupabaseSyncDiagnostics {
 // Relational Row Mappers (Supabase PostgreSQL <-> TypeScript)
 // ============================================================================
 
-function mapSettingsFromRow(row: Record<string, unknown>, fallback: PlatformSettings): PlatformSettings {
+function mapSettingsFromRow(
+  row: Record<string, unknown>,
+  fallback: PlatformSettings,
+  extras?: Partial<PlatformSettings> | null
+): PlatformSettings {
   return {
     platformName: String(row.platform_name ?? fallback.platformName),
     imgbbApiKey: String(row.imgbb_api_key ?? fallback.imgbbApiKey),
@@ -59,16 +63,29 @@ function mapSettingsFromRow(row: Record<string, unknown>, fallback: PlatformSett
     minDeposit: Number(row.min_deposit ?? fallback.minDeposit),
     minWithdrawal: Number(row.min_withdrawal ?? fallback.minWithdrawal),
     withdrawalTaxPercent: Number(row.withdrawal_tax_percent ?? fallback.withdrawalTaxPercent),
-    withdrawalTaxMode: (row.withdrawal_tax_mode as PlatformSettings['withdrawalTaxMode']) ?? fallback.withdrawalTaxMode ?? 'deduct_from_amount',
-    taxPaymentMethodName: row.tax_payment_method_name ? String(row.tax_payment_method_name) : fallback.taxPaymentMethodName,
-    taxPaymentAccountNumber: row.tax_payment_account_number ? String(row.tax_payment_account_number) : fallback.taxPaymentAccountNumber,
-    taxPaymentHolderName: row.tax_payment_holder_name ? String(row.tax_payment_holder_name) : fallback.taxPaymentHolderName,
+    withdrawalTaxMode:
+      (extras?.withdrawalTaxMode as PlatformSettings['withdrawalTaxMode']) ??
+      (row.withdrawal_tax_mode as PlatformSettings['withdrawalTaxMode']) ??
+      fallback.withdrawalTaxMode ??
+      'deduct_from_amount',
+    taxPaymentMethodName:
+      extras?.taxPaymentMethodName ??
+      (row.tax_payment_method_name ? String(row.tax_payment_method_name) : fallback.taxPaymentMethodName),
+    taxPaymentAccountNumber:
+      extras?.taxPaymentAccountNumber ??
+      (row.tax_payment_account_number ? String(row.tax_payment_account_number) : fallback.taxPaymentAccountNumber),
+    taxPaymentHolderName:
+      extras?.taxPaymentHolderName ??
+      (row.tax_payment_holder_name ? String(row.tax_payment_holder_name) : fallback.taxPaymentHolderName),
     level1Percent: Number(row.level1_percent ?? fallback.level1Percent),
     level2Percent: Number(row.level2_percent ?? fallback.level2Percent),
     level3Percent: Number(row.level3_percent ?? fallback.level3Percent),
     teamLeader24hTarget: Number(row.team_leader_24h_target ?? fallback.teamLeader24hTarget),
-    discountEnabled: Boolean(row.discount_enabled ?? fallback.discountEnabled),
-    discountPercent: Number(row.discount_percent ?? fallback.discountPercent),
+    discountEnabled: Boolean(extras?.discountEnabled ?? row.discount_enabled ?? fallback.discountEnabled),
+    discountPercent: Number(extras?.discountPercent ?? row.discount_percent ?? fallback.discountPercent),
+    planListPosterUrl:
+      extras?.planListPosterUrl ??
+      (row.plan_list_poster_url ? String(row.plan_list_poster_url) : fallback.planListPosterUrl),
     withdrawalRules:
       Array.isArray(row.withdrawal_rules) && row.withdrawal_rules.length > 0
         ? (row.withdrawal_rules as string[])
@@ -182,7 +199,13 @@ function mapMethodToRow(m: PaymentMethod) {
   };
 }
 
-function mapUserPlanFromRow(r: Record<string, unknown>): UserPlan {
+function mapUserPlanFromRow(
+  r: Record<string, unknown>,
+  extra?: Partial<UserPlan>
+): UserPlan {
+  const rawStatus = extra?.status ?? (r.status as UserPlan['status']);
+  const status: UserPlan['status'] =
+    rawStatus === 'expired' ? 'expired' : rawStatus === 'completed' ? 'completed' : 'active';
   return {
     id: String(r.id),
     userId: String(r.user_id),
@@ -197,8 +220,15 @@ function mapUserPlanFromRow(r: Record<string, unknown>): UserPlan {
     lastPayoutAt: r.last_payout_at ? String(r.last_payout_at) : undefined,
     expiresAt: r.expires_at ? String(r.expires_at) : null,
     totalCyclesPaid: Number(r.total_cycles_paid ?? 0),
-    status: r.status === 'completed' ? 'completed' : 'active',
+    status,
     activatedByAdmin: Boolean(r.activated_by_admin),
+    isLeaderPlan: extra?.isLeaderPlan ?? (r.is_leader_plan !== undefined ? Boolean(r.is_leader_plan) : undefined),
+    teamLeaderTarget:
+      extra?.teamLeaderTarget ?? (r.team_leader_target !== undefined ? Number(r.team_leader_target) : undefined),
+    targetDeadline:
+      extra?.targetDeadline ?? (r.target_deadline ? String(r.target_deadline) : undefined),
+    targetAchieved:
+      extra?.targetAchieved ?? (r.target_achieved !== undefined ? Boolean(r.target_achieved) : undefined),
   };
 }
 
@@ -217,7 +247,7 @@ function mapUserPlanToRow(up: UserPlan) {
     last_payout_at: up.lastPayoutAt ?? null,
     expires_at: up.expiresAt ?? null,
     total_cycles_paid: up.totalCyclesPaid,
-    status: up.status,
+    status: up.status === 'expired' ? 'completed' : up.status,
     activated_by_admin: up.activatedByAdmin,
   };
 }
@@ -260,7 +290,10 @@ function mapDepositToRow(d: DepositRequest) {
   };
 }
 
-function mapWithdrawalFromRow(r: Record<string, unknown>): WithdrawalRequest {
+function mapWithdrawalFromRow(
+  r: Record<string, unknown>,
+  extra?: Partial<WithdrawalRequest>
+): WithdrawalRequest {
   return {
     id: String(r.id),
     userId: String(r.user_id),
@@ -273,6 +306,13 @@ function mapWithdrawalFromRow(r: Record<string, unknown>): WithdrawalRequest {
     taxPercent: Number(r.tax_percent),
     taxAmount: Number(r.tax_amount),
     netAmount: Number(r.net_amount),
+    taxMode: extra?.taxMode ?? (r.tax_mode as WithdrawalRequest['taxMode']) ?? undefined,
+    taxPaymentScreenshotUrl:
+      extra?.taxPaymentScreenshotUrl ??
+      (r.tax_payment_screenshot_url ? String(r.tax_payment_screenshot_url) : undefined),
+    taxTransactionNote:
+      extra?.taxTransactionNote ??
+      (r.tax_transaction_note ? String(r.tax_transaction_note) : undefined),
     status: (r.status as WithdrawalRequest['status']) || 'pending',
     createdAt: String(r.created_at),
     reviewedAt: r.reviewed_at ? String(r.reviewed_at) : undefined,
@@ -441,20 +481,46 @@ export async function registerUserInSupabase(params: {
   }
 
   let validRefCode: string | null = null;
-  if (params.enteredReferralCode.trim()) {
-    const { data: uplineRow, error: refErr } = await supabase
-      .from('users')
-      .select('referral_code')
-      .ilike('referral_code', params.enteredReferralCode.trim())
-      .maybeSingle();
+  const cleanedRefInput = params.enteredReferralCode.trim().replace(/\s+/g, '').toUpperCase();
+  if (cleanedRefInput) {
+    let resolvedViaApi = false;
+    try {
+      const apiRes = await fetch('/api/auth/resolve-referral', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: cleanedRefInput }),
+      });
+      if (apiRes.status === 404) {
+        throw new Error('Referral code not found. Leave it blank if you do not have one.');
+      }
+      if (apiRes.ok && apiRes.status !== 204) {
+        const json = (await apiRes.json()) as { referralCode?: string | null };
+        if (json.referralCode) {
+          validRefCode = json.referralCode;
+          resolvedViaApi = true;
+        }
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('Referral code not found')) {
+        throw err;
+      }
+    }
 
-    if (refErr) {
-      throw new Error('Could not validate referral code with Supabase.');
+    if (!resolvedViaApi) {
+      const { data: uplineRow, error: refErr } = await supabase
+        .from('users')
+        .select('referral_code')
+        .ilike('referral_code', cleanedRefInput)
+        .maybeSingle();
+
+      if (refErr) {
+        throw new Error('Could not validate referral code with Supabase.');
+      }
+      if (!uplineRow) {
+        throw new Error('Referral code not found. Leave it blank if you do not have one.');
+      }
+      validRefCode = String(uplineRow.referral_code);
     }
-    if (!uplineRow) {
-      throw new Error('Referral code not found. Leave it blank if you do not have one.');
-    }
-    validRefCode = String(uplineRow.referral_code);
   }
 
   // Pull current registration bonus directly from Supabase platform_settings
@@ -701,17 +767,27 @@ export async function pullSupabaseState(defaultSettings: PlatformSettings): Prom
       return null;
     }
 
-    const users = (usersRes.data || []).map((r) => mapUserFromRow(r));
-    const settings = settingsRes.data
-      ? mapSettingsFromRow(settingsRes.data as Record<string, unknown>, defaultSettings)
-      : defaultSettings;
-
     const rawAppStatePayload = (appStateRes.data?.payload || {}) as {
       promoCodes?: PromoCode[];
+      settingsExtras?: Partial<PlatformSettings>;
+      withdrawalExtras?: Record<string, Partial<WithdrawalRequest>>;
+      userPlanExtras?: Record<string, Partial<UserPlan>>;
     };
+
+    const users = (usersRes.data || []).map((r) => mapUserFromRow(r));
+    const settings = settingsRes.data
+      ? mapSettingsFromRow(
+          settingsRes.data as Record<string, unknown>,
+          defaultSettings,
+          rawAppStatePayload.settingsExtras
+        )
+      : { ...defaultSettings, ...(rawAppStatePayload.settingsExtras || {}) };
+
     const promoCodes = Array.isArray(rawAppStatePayload.promoCodes)
       ? rawAppStatePayload.promoCodes
       : [];
+    const withdrawalExtras = rawAppStatePayload.withdrawalExtras || {};
+    const userPlanExtras = rawAppStatePayload.userPlanExtras || {};
 
     lastDiagnostics = { connected: true, permissionDenied: false, lastError: null };
 
@@ -719,9 +795,13 @@ export async function pullSupabaseState(defaultSettings: PlatformSettings): Prom
       users,
       plans: (plansRes.data || []).map((r) => mapPlanFromRow(r)),
       paymentMethods: (methodsRes.data || []).map((r) => mapMethodFromRow(r)),
-      userPlans: (userPlansRes.data || []).map((r) => mapUserPlanFromRow(r)),
+      userPlans: (userPlansRes.data || []).map((r) =>
+        mapUserPlanFromRow(r, userPlanExtras[String(r.id)])
+      ),
       deposits: (depositsRes.data || []).map((r) => mapDepositFromRow(r)),
-      withdrawals: (withdrawalsRes.data || []).map((r) => mapWithdrawalFromRow(r)),
+      withdrawals: (withdrawalsRes.data || []).map((r) =>
+        mapWithdrawalFromRow(r, withdrawalExtras[String(r.id)])
+      ),
       proofs: (proofsRes.data || []).map((r) => mapProofFromRow(r)),
       whatsappTasks: (whatsappRes.data || []).map((r) => mapWhatsappFromRow(r)),
       transactions: (txRes.data || []).map((r) => mapTransactionFromRow(r)),
@@ -788,11 +868,48 @@ export async function pushSupabaseState(
       return false;
     }
 
-    // Store promoCodes cleanly inside malika_app_state payload
+    // Store promoCodes & extended platform fields cleanly inside malika_app_state payload
+    const settingsExtras: Partial<PlatformSettings> = {
+      withdrawalTaxMode: db.settings.withdrawalTaxMode,
+      taxPaymentMethodName: db.settings.taxPaymentMethodName,
+      taxPaymentAccountNumber: db.settings.taxPaymentAccountNumber,
+      taxPaymentHolderName: db.settings.taxPaymentHolderName,
+      discountEnabled: db.settings.discountEnabled,
+      discountPercent: db.settings.discountPercent,
+      planListPosterUrl: db.settings.planListPosterUrl,
+    };
+    const withdrawalExtras: Record<string, Partial<WithdrawalRequest>> = {};
+    for (const w of db.withdrawals) {
+      if (w.taxMode || w.taxPaymentScreenshotUrl || w.taxTransactionNote) {
+        withdrawalExtras[w.id] = {
+          taxMode: w.taxMode,
+          taxPaymentScreenshotUrl: w.taxPaymentScreenshotUrl,
+          taxTransactionNote: w.taxTransactionNote,
+        };
+      }
+    }
+    const userPlanExtras: Record<string, Partial<UserPlan>> = {};
+    for (const up of db.userPlans) {
+      if (up.isLeaderPlan || up.status === 'expired' || up.teamLeaderTarget || up.targetDeadline || up.targetAchieved) {
+        userPlanExtras[up.id] = {
+          status: up.status,
+          isLeaderPlan: up.isLeaderPlan,
+          teamLeaderTarget: up.teamLeaderTarget,
+          targetDeadline: up.targetDeadline,
+          targetAchieved: up.targetAchieved,
+        };
+      }
+    }
+
     await supabase.from('malika_app_state').upsert(
       {
         id: 'primary',
-        payload: { promoCodes: db.promoCodes || [] },
+        payload: {
+          promoCodes: db.promoCodes || [],
+          settingsExtras,
+          withdrawalExtras,
+          userPlanExtras,
+        },
         updated_at: new Date().toISOString(),
       },
       { onConflict: 'id' }

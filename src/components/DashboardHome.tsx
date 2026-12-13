@@ -1,26 +1,27 @@
-import { motion } from 'motion/react';
 import React, { useEffect, useState } from 'react';
 import { AI_BACKGROUNDS } from '../lib/assets';
 import { getCachedAssetSrc } from '../lib/assetCache';
 import { sanitizeUrl, uploadImageToImgBB } from '../lib/imgbb';
-import { generateId, getTeamDownline } from '../lib/store';
-import type { AppDatabase, AppTab, ScreenPreferences, User } from '../types';
+import { generateId, getTeamDownline, getUnreadCountForUser } from '../lib/store';
+import type { AppDatabase, AppTab, ScreenPreferences, User, UserPlan } from '../types';
 import {
   DashPngIcon,
   MalikaLogoImage,
   NavPngIcon,
+  PakistanBadge,
   RoyalSvg,
-  SectionThumbnailBanner,
 } from './RoyalIcons';
 import { showToast } from './ToastPortal';
 
 interface DashboardHomeProps {
   db: AppDatabase;
   currentUser: User;
+  isBalanceSyncing?: boolean;
   screenPrefs: ScreenPreferences;
   onUpdateDb: (next: AppDatabase) => void;
   onNavigate: (tab: AppTab) => void;
   onOpenPromoFromHome: () => void;
+  onOpenPlanList: () => void;
 }
 
 function formatCountdown(targetIso: string, nowMs: number): string {
@@ -43,24 +44,78 @@ function computeCycleProgressPercent(targetIso: string, nowMs: number): number {
   return Math.round(((dayMs - remaining) / dayMs) * 100);
 }
 
-export const DashboardHome: React.FC<DashboardHomeProps> = ({
-  db,
-  currentUser,
-  screenPrefs,
-  onUpdateDb,
-  onNavigate,
-  onOpenPromoFromHome,
-}) => {
+/* Isolated 1s timer component so only the clock ticks without re-rendering the whole dashboard */
+const ActivePlanCompactCard: React.FC<{ up: UserPlan }> = ({ up }) => {
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const [uploadingTask, setUploadingTask] = useState(false);
-  const [taskMsg, setTaskMsg] = useState('');
-  const [taskErr, setTaskErr] = useState('');
-  const [copiedInvite, setCopiedInvite] = useState(false);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, []);
+
+  const progressPct = computeCycleProgressPercent(up.nextPayoutAt, nowMs);
+  const earnedSoFar = up.dailyProfit * up.totalCyclesPaid;
+
+  return (
+    <div className="rounded-2xl border border-[#FDE68A]/45 bg-gradient-to-br from-[#2A0A58] via-[#1C063D] to-[#14042D] p-3.5 space-y-2.5 shadow-lg">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-9 h-9 rounded-xl bg-[#14042D] border border-[#FDE68A]/40 flex items-center justify-center shrink-0">
+            <DashPngIcon name="reactor" alt={up.planName} className="w-7 h-7" />
+          </div>
+          <div className="min-w-0">
+            <h3 className="font-display font-bold text-sm text-[#FDE68A] truncate">
+              {up.planName}
+            </h3>
+            <p className="text-[11px] text-[#E9D5FF] tabular-nums truncate">
+              Rs. {up.investedAmount.toLocaleString()} · Daily Rs. {up.dailyProfit.toLocaleString()}
+            </p>
+          </div>
+        </div>
+        <span className="px-2 py-0.5 rounded-lg bg-emerald-500/20 border border-emerald-400/50 text-[10px] font-bold text-emerald-200 shrink-0">
+          {up.neverExpire ? 'Lifetime' : 'Active'}
+        </span>
+      </div>
+
+      <div className="h-1.5 w-full rounded-full bg-[#13032B] overflow-hidden border border-[#FDE68A]/20">
+        <div
+          style={{ width: `${Math.max(5, progressPct)}%` }}
+          className="h-full rounded-full bg-gradient-to-r from-[#9333EA] via-[#F59E0B] to-[#FEF3C7]"
+        />
+      </div>
+
+      <div className="flex items-center justify-between gap-2 pt-1 text-xs">
+        <div className="flex items-center gap-2 bg-[#14042D]/90 border border-[#FDE68A]/25 rounded-lg px-2.5 py-1">
+          <span className="text-[10px] text-purple-200/80">Next Income:</span>
+          <span className="font-mono font-bold text-sm text-white tabular-nums">
+            {formatCountdown(up.nextPayoutAt, nowMs)}
+          </span>
+        </div>
+        <div className="text-right tabular-nums">
+          <span className="text-[10px] text-purple-200/75 mr-1.5">{up.totalCyclesPaid}x paid</span>
+          <span className="font-mono font-bold text-xs text-emerald-300">
+            +Rs. {earnedSoFar.toLocaleString()}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export const DashboardHome: React.FC<DashboardHomeProps> = ({
+  db,
+  currentUser,
+  isBalanceSyncing = false,
+  screenPrefs,
+  onUpdateDb,
+  onNavigate,
+  onOpenPromoFromHome,
+  onOpenPlanList,
+}) => {
+  const [uploadingTask, setUploadingTask] = useState(false);
+  const [taskMsg, setTaskMsg] = useState('');
+  const [taskErr, setTaskErr] = useState('');
+  const [copiedInvite, setCopiedInvite] = useState(false);
 
   const activePlans = db.userPlans.filter(
     (up) => up.userId === currentUser.id && up.status === 'active'
@@ -69,6 +124,7 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
   const downline = getTeamDownline(db, currentUser);
   const totalTeamMembers =
     downline.level1.length + downline.level2.length + downline.level3.length;
+  const unreadChatCount = getUnreadCountForUser(db, currentUser.id);
 
   const origin =
     typeof window !== 'undefined' && window.location.origin
@@ -152,581 +208,448 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
     }
   };
 
+  const scrollToFreeReward = () => {
+    const el = document.getElementById('free-reward-section');
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  };
+
   const quickOptions: {
     id: string;
     label: string;
     sublabel: string;
-    iconKind: 'dash' | 'nav';
-    iconName: 'recharge' | 'withdraw' | 'proofs' | 'team' | 'promo' | 'support';
-    aura: string;
+    iconKind: 'dash' | 'nav' | 'svg';
+    iconName: string;
     action: () => void;
   }[] = [
     {
       id: 'recharge',
       label: 'Recharge',
-      sublabel: 'Activate Plans',
+      sublabel: 'Buy Plan',
       iconKind: 'dash',
       iconName: 'recharge',
-      aura: 'from-amber-400/35 via-purple-500/25 to-transparent',
       action: () => onNavigate('plans'),
     },
     {
       id: 'withdraw',
       label: 'Withdraw',
-      sublabel: 'Cash Out PKR',
+      sublabel: 'Cash Out',
       iconKind: 'dash',
       iconName: 'withdraw',
-      aura: 'from-yellow-400/35 via-amber-500/25 to-transparent',
       action: () => onNavigate('withdraw'),
+    },
+    {
+      id: 'plan-list',
+      label: 'View Plan List',
+      sublabel: 'Rate Poster',
+      iconKind: 'nav',
+      iconName: 'plans',
+      action: onOpenPlanList,
     },
     {
       id: 'proofs',
       label: 'Proofs',
-      sublabel: 'Earn Rs. 1–10',
+      sublabel: 'Receipts',
       iconKind: 'nav',
       iconName: 'proofs',
-      aura: 'from-violet-400/35 via-amber-400/25 to-transparent',
       action: () => onNavigate('proofs'),
     },
     {
       id: 'team',
       label: 'My Team',
-      sublabel: '3-Tier Bonus',
+      sublabel: `${totalTeamMembers} Members`,
       iconKind: 'nav',
       iconName: 'team',
-      aura: 'from-purple-400/40 via-amber-400/20 to-transparent',
       action: () => onNavigate('team'),
     },
     {
       id: 'promo',
       label: 'Promo Code',
-      sublabel: 'Claim Bonus',
+      sublabel: 'Gift Bonus',
       iconKind: 'dash',
       iconName: 'promo',
-      aura: 'from-amber-300/35 via-fuchsia-500/25 to-transparent',
       action: onOpenPromoFromHome,
     },
     {
       id: 'support',
       label: 'Support',
-      sublabel: 'VIP Live Chat',
+      sublabel: unreadChatCount > 0 ? `${unreadChatCount} New Msg` : 'Live Chat',
       iconKind: 'dash',
       iconName: 'support',
-      aura: 'from-fuchsia-400/35 via-amber-400/25 to-transparent',
       action: () => onNavigate('support'),
+    },
+    {
+      id: 'more',
+      label: 'History & More',
+      sublabel: 'All Records',
+      iconKind: 'nav',
+      iconName: 'more',
+      action: () => onNavigate('more'),
     },
   ];
 
   return (
-    <div className="space-y-6 sm:space-y-7">
-      {/* Top Welcome Banner */}
-      <SectionThumbnailBanner
-        thumb="dashboard"
-        icon="home"
-        title={`Welcome, ${currentUser.name}`}
-        subtitle={`Member Code ${currentUser.referralCode} · Royal Wealth Command`}
-      />
-
-      {/* 1. Gaming-Luxury Royal Treasury Hero Card */}
-      <motion.section
-        initial={{ opacity: 0, y: 12 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
-        className={`neon-border-wrap shadow-2xl shadow-[#0D0221]/85 ${
+    <div className="space-y-4 sm:space-y-5 pb-10">
+      {/* 1. Compact Royal Wealth Hero Card (No Welcome Card Above) */}
+      <section
+        className={`neon-border-wrap shadow-xl shadow-[#0D0221]/80 ${
           screenPrefs.neonBorders ? '' : 'neon-border-static'
         }`}
       >
-        <div className="neon-border-inner p-5 sm:p-7 text-white relative overflow-hidden bg-gradient-to-br from-[#3E0D75] via-[#4C1388] to-[#210744]">
+        <div className="neon-border-inner p-4 sm:p-6 text-white relative overflow-hidden bg-gradient-to-br from-[#3D0D74] via-[#4A1285] to-[#1F0640]">
           <img
             src={getCachedAssetSrc(AI_BACKGROUNDS.royalVelvet)}
             alt=""
+            decoding="async"
             aria-hidden="true"
-            className="absolute inset-0 w-full h-full object-cover opacity-20 mix-blend-luminosity pointer-events-none"
+            className="absolute inset-0 w-full h-full object-cover opacity-15 pointer-events-none"
           />
 
-          {/* Ambient Royal Spotlight Orbs */}
-          <div
-            aria-hidden="true"
-            className="absolute -top-20 -left-16 w-64 h-64 rounded-full bg-purple-500/25 blur-3xl pointer-events-none"
-          />
-          <div
-            aria-hidden="true"
-            className="absolute -bottom-24 right-8 w-72 h-72 rounded-full bg-amber-400/18 blur-3xl pointer-events-none"
-          />
+          <div className="relative z-10 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+            {/* Wallet & User Identity with Subtle Pakistani Touch */}
+            <div className="space-y-2 min-w-0">
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <PakistanBadge />
+                <span className="text-xs font-bold text-[#FDE68A] truncate">
+                  {currentUser.name}
+                </span>
+                <span className="text-[11px] font-mono text-purple-200/80">
+                  · ID {currentUser.referralCode}
+                </span>
+              </div>
 
-          <div className="relative z-10 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-6">
-            {/* Wallet Balance Display */}
-            <div className="space-y-2.5">
-              <div className="flex items-center gap-4">
-                <span className="relative flex items-center justify-center p-[2.5px] rounded-full bg-gradient-to-br from-[#FDE68A] via-[#A855F7] to-[#D97706] shadow-[0_0_24px_rgba(253,230,138,0.45)] shrink-0">
-                  <MalikaLogoImage className="w-13 h-13 sm:w-15 sm:h-15 border-0 shadow-none" />
+              <div className="flex items-center gap-3">
+                <span className="relative flex items-center justify-center p-[2px] rounded-full bg-gradient-to-br from-[#FDE68A] via-[#A855F7] to-[#D97706] shrink-0">
+                  <MalikaLogoImage className="w-11 h-11 sm:w-12 sm:h-12 border-0 shadow-none" />
                 </span>
                 <div className="min-w-0">
-                  <p className="text-xs font-semibold text-[#E9D5FF]">
+                  <p className="text-[11px] font-semibold text-[#E9D5FF]">
                     Available Wallet Balance
                   </p>
-                  <h2 className="font-display text-3xl sm:text-4xl font-bold tracking-tight tabular-nums royal-brand-shine">
-                    Rs. {currentUser.balance.toLocaleString()}
+                  <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight tabular-nums royal-brand-shine truncate">
+                    {isBalanceSyncing ? 'Syncing...' : `Rs. ${currentUser.balance.toLocaleString()}`}
                   </h2>
                 </div>
               </div>
-              <p className="text-xs text-[#E9D5FF]/90 tabular-nums">
-                Phone: {currentUser.phone} · Active Portfolios: {activePlans.length} · Daily
-                Yield: Rs. {totalDailyOutput.toLocaleString()}
+
+              <p className="text-[11px] text-[#E9D5FF]/90 tabular-nums truncate">
+                {currentUser.phone ? `${currentUser.phone} · ` : ''}Active Plans: {activePlans.length} · Daily Yield: Rs.{' '}
+                {totalDailyOutput.toLocaleString()}
               </p>
             </div>
 
-            {/* Redesigned Recharge & Withdraw Gaming CTA Buttons with New Custom PNGs */}
-            <div className="grid grid-cols-2 gap-3.5 w-full lg:w-auto lg:min-w-[370px]">
-              <motion.button
+            {/* Mobile-Safe Recharge & Withdraw Buttons (Never Overlap or Break) */}
+            <div className="grid grid-cols-2 gap-2.5 sm:gap-3 w-full lg:w-auto lg:min-w-[330px]">
+              <button
                 type="button"
-                whileHover={{ y: -2, scale: 1.015 }}
-                whileTap={{ scale: 0.97 }}
                 onClick={() => onNavigate('plans')}
-                className="royal-sheen-btn group relative px-3.5 sm:px-5 py-3.5 rounded-2xl bg-gradient-to-br from-[#5B21B6] via-[#7E22CE] to-[#4C1D95] border border-[#FDE68A]/75 shadow-[0_12px_28px_-8px_rgba(147,51,234,0.72),0_0_18px_-4px_rgba(253,230,138,0.45)] flex items-center gap-3 cursor-pointer min-h-[66px]"
+                className="royal-sheen-btn px-2.5 sm:px-4 py-2.5 rounded-2xl bg-gradient-to-br from-[#5B21B6] via-[#7E22CE] to-[#4C1D95] border border-[#FDE68A]/75 shadow-lg flex items-center gap-2 cursor-pointer min-w-0 min-h-[54px]"
               >
-                <span className="relative shrink-0 flex items-center justify-center">
-                  <span
-                    aria-hidden="true"
-                    className="absolute inset-0 rounded-full bg-amber-300/35 blur-md scale-110 pointer-events-none"
-                  />
-                  <DashPngIcon
-                    name="recharge"
-                    alt="Recharge"
-                    className="relative z-10 w-11 h-11 sm:w-12 sm:h-12 group-hover:scale-105"
-                  />
-                </span>
-                <div className="text-left min-w-0">
-                  <span className="block text-sm sm:text-base font-bold leading-tight text-white truncate">
+                <DashPngIcon
+                  name="recharge"
+                  alt="Recharge"
+                  className="w-8 h-8 sm:w-10 sm:h-10 shrink-0"
+                />
+                <div className="text-left min-w-0 flex-1">
+                  <span className="block text-xs sm:text-sm font-bold leading-tight text-white truncate">
                     Recharge
                   </span>
-                  <span className="block text-[11px] font-semibold text-[#FDE68A] truncate mt-0.5">
-                    Activate Plans
+                  <span className="block text-[10px] font-semibold text-[#FDE68A] truncate">
+                    Buy Plans
                   </span>
                 </div>
-              </motion.button>
+              </button>
 
-              <motion.button
+              <button
                 type="button"
-                whileHover={{ y: -2, scale: 1.015 }}
-                whileTap={{ scale: 0.97 }}
                 onClick={() => onNavigate('withdraw')}
-                className="royal-sheen-btn group relative px-3.5 sm:px-5 py-3.5 rounded-2xl bg-gradient-to-br from-[#D97706] via-[#FACC15] to-[#EAB308] border border-[#FEF3C7] shadow-[0_12px_28px_-8px_rgba(245,158,11,0.72),0_0_20px_-4px_rgba(254,243,199,0.5)] flex items-center gap-3 cursor-pointer min-h-[66px]"
+                className="royal-sheen-btn px-2.5 sm:px-4 py-2.5 rounded-2xl bg-gradient-to-br from-[#D97706] via-[#FACC15] to-[#EAB308] border border-[#FEF3C7] shadow-lg flex items-center gap-2 cursor-pointer min-w-0 min-h-[54px]"
               >
-                <span className="relative shrink-0 flex items-center justify-center">
-                  <span
-                    aria-hidden="true"
-                    className="absolute inset-0 rounded-full bg-[#2B0854]/30 blur-md scale-105 pointer-events-none"
-                  />
-                  <DashPngIcon
-                    name="withdraw"
-                    alt="Withdraw"
-                    glow={false}
-                    className="relative z-10 w-11 h-11 sm:w-12 sm:h-12 drop-shadow-[0_4px_10px_rgba(30,7,59,0.55)] group-hover:scale-105"
-                  />
-                </span>
-                <div className="text-left min-w-0">
-                  <span className="block text-sm sm:text-base font-bold leading-tight text-[#1E073B] truncate">
+                <DashPngIcon
+                  name="withdraw"
+                  alt="Withdraw"
+                  glow={false}
+                  className="w-8 h-8 sm:w-10 sm:h-10 shrink-0"
+                />
+                <div className="text-left min-w-0 flex-1">
+                  <span className="block text-xs sm:text-sm font-bold leading-tight text-[#1E073B] truncate">
                     Withdraw
                   </span>
-                  <span className="block text-[11px] font-bold text-[#3B0E6E] truncate mt-0.5">
-                    Cash Out PKR
+                  <span className="block text-[10px] font-bold text-[#3B0E6E] truncate">
+                    Cash Out
                   </span>
                 </div>
-              </motion.button>
+              </button>
             </div>
           </div>
 
-          {/* 4-Column Quantitative Portfolio Strip */}
-          <div className="relative z-10 grid grid-cols-2 lg:grid-cols-4 gap-3.5 mt-6 pt-5 border-t border-[#FDE68A]/25">
-            <div className="rounded-2xl bg-[#190535]/80 border border-[#FDE68A]/25 px-4 py-3.5 shadow-inner shadow-purple-950/60">
-              <p className="text-xs text-[#E9D5FF]">Total Invested</p>
-              <p className="font-mono font-bold text-base sm:text-lg text-white tabular-nums mt-0.5">
-                Rs. {currentUser.totalInvested.toLocaleString()}
+          {/* Compact 4-Stat Grid */}
+          <div className="relative z-10 grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-2.5 mt-4 pt-3.5 border-t border-[#FDE68A]/20">
+            <div className="rounded-xl bg-[#170533]/90 border border-[#FDE68A]/25 px-2.5 sm:px-3 py-2 min-w-0">
+              <p className="text-[10.5px] sm:text-[11px] text-[#E9D5FF] truncate">Total Invested</p>
+              <p className="font-mono font-bold text-[13px] sm:text-base text-white tabular-nums truncate">
+                {isBalanceSyncing ? '---' : `Rs. ${currentUser.totalInvested.toLocaleString()}`}
               </p>
             </div>
-            <div className="rounded-2xl bg-[#190535]/80 border border-[#FDE68A]/35 px-4 py-3.5 shadow-inner shadow-purple-950/60">
-              <p className="text-xs text-[#E9D5FF]">Total Earned</p>
-              <p className="font-mono font-bold text-base sm:text-lg text-[#FDE68A] tabular-nums mt-0.5">
-                Rs. {currentUser.totalEarned.toLocaleString()}
+            <div className="rounded-xl bg-[#170533]/90 border border-[#FDE68A]/35 px-2.5 sm:px-3 py-2 min-w-0">
+              <p className="text-[10.5px] sm:text-[11px] text-[#E9D5FF] truncate">Total Earned</p>
+              <p className="font-mono font-bold text-[13px] sm:text-base text-[#FDE68A] tabular-nums truncate">
+                {isBalanceSyncing ? '---' : `Rs. ${currentUser.totalEarned.toLocaleString()}`}
               </p>
             </div>
-            <div className="rounded-2xl bg-[#190535]/80 border border-[#FDE68A]/25 px-4 py-3.5 shadow-inner shadow-purple-950/60">
-              <p className="text-xs text-[#E9D5FF]">Team Commission</p>
-              <p className="font-mono font-bold text-base sm:text-lg text-white tabular-nums mt-0.5">
-                Rs. {currentUser.referralCommissionEarned.toLocaleString()}
+            <div className="rounded-xl bg-[#170533]/90 border border-[#FDE68A]/25 px-2.5 sm:px-3 py-2 min-w-0">
+              <p className="text-[10.5px] sm:text-[11px] text-[#E9D5FF] truncate">Team Commission</p>
+              <p className="font-mono font-bold text-[13px] sm:text-base text-white tabular-nums truncate">
+                {isBalanceSyncing ? '---' : `Rs. ${currentUser.referralCommissionEarned.toLocaleString()}`}
               </p>
             </div>
-            <div className="rounded-2xl bg-[#190535]/80 border border-emerald-400/30 px-4 py-3.5 shadow-inner shadow-purple-950/60">
-              <p className="text-xs text-[#E9D5FF]">Total Withdrawn</p>
-              <p className="font-mono font-bold text-base sm:text-lg text-emerald-300 tabular-nums mt-0.5">
-                Rs. {currentUser.totalWithdrawn.toLocaleString()}
+            <div className="rounded-xl bg-[#170533]/90 border border-emerald-400/30 px-2.5 sm:px-3 py-2 min-w-0">
+              <p className="text-[10.5px] sm:text-[11px] text-[#E9D5FF] truncate">Total Withdrawn</p>
+              <p className="font-mono font-bold text-[13px] sm:text-base text-emerald-300 tabular-nums truncate">
+                {isBalanceSyncing ? '---' : `Rs. ${currentUser.totalWithdrawn.toLocaleString()}`}
               </p>
             </div>
           </div>
         </div>
-      </motion.section>
+      </section>
 
-      {/* 2. Quick Options Gaming Command Hub — Glowing & Fully Visible */}
-      <motion.section
-        initial={{ opacity: 0, y: 12 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.3, delay: 0.04, ease: [0.16, 1, 0.3, 1] }}
-        className={`neon-border-wrap shadow-2xl shadow-[#0D0221]/80 ${
-          screenPrefs.neonBorders ? '' : 'neon-border-static'
-        }`}
+      {/* 2. Free Reward Section — Moved Higher for Immediate Visibility */}
+      <section
+        id="free-reward-section"
+        className="royal-glow-panel rounded-2xl border border-emerald-400/50 bg-gradient-to-r from-[#022c22]/75 via-[#1C073B]/90 to-[#210744] p-4 space-y-3"
       >
-        <div className="neon-border-inner royal-glow-panel p-5 sm:p-6 space-y-4">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <NavPngIcon name="home" alt="Quick Options" active className="w-9 h-9 shrink-0" />
-              <div>
-                <h2 className="font-display text-base sm:text-lg font-bold text-[#FDE68A]">
-                  Quick Options
-                </h2>
-                <p className="text-xs text-[#E9D5FF]">
-                  Instant access to plans, payouts, proofs, team &amp; rewards
-                </p>
-              </div>
-            </div>
-            <span className="hidden sm:inline text-xs font-semibold text-[#FDE68A]/90 whitespace-nowrap">
-              6 Quick Actions
-            </span>
-          </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3.5">
-            {quickOptions.map((opt, idx) => (
-              <motion.button
-                key={opt.id}
-                type="button"
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.22, delay: idx * 0.03 }}
-                whileHover={{ y: -3, scale: 1.02 }}
-                whileTap={{ scale: 0.96 }}
-                onClick={opt.action}
-                className="royal-sheen-btn group relative rounded-2xl p-4 bg-gradient-to-br from-[#3B117B] via-[#280A56] to-[#1A053A] border border-[#FDE68A]/45 hover:border-[#FDE68A] shadow-[0_10px_26px_-10px_rgba(16,3,36,0.9)] hover:shadow-[0_0_26px_-4px_rgba(253,230,138,0.5)] flex flex-col items-center justify-center text-center gap-2.5 transition-all cursor-pointer min-h-[126px]"
-              >
-                {/* Radial Glow Pedestal Behind Icon */}
-                <span className="relative flex items-center justify-center w-14 h-14 rounded-2xl bg-[#170433]/85 border border-[#FDE68A]/30 group-hover:border-[#FDE68A]/70 transition-colors">
-                  <span
-                    aria-hidden="true"
-                    className={`absolute inset-0 rounded-2xl bg-gradient-to-b ${opt.aura} opacity-80 group-hover:opacity-100 transition-opacity pointer-events-none`}
-                  />
-                  {opt.iconKind === 'dash' ? (
-                    <DashPngIcon
-                      name={opt.iconName as 'recharge' | 'withdraw' | 'promo' | 'support'}
-                      alt={opt.label}
-                      className="relative z-10 w-11 h-11 group-hover:scale-110"
-                    />
-                  ) : (
-                    <NavPngIcon
-                      name={opt.iconName as 'proofs' | 'team'}
-                      alt={opt.label}
-                      active
-                      className="relative z-10 w-10 h-10 group-hover:scale-110"
-                    />
-                  )}
-                </span>
-
-                <div className="w-full min-w-0">
-                  <span className="block text-sm font-bold text-[#FDE68A] truncate">
-                    {opt.label}
-                  </span>
-                  <span className="block text-[11px] font-medium text-[#E9D5FF] truncate mt-0.5">
-                    {opt.sublabel}
-                  </span>
-                </div>
-              </motion.button>
-            ))}
-          </div>
-        </div>
-      </motion.section>
-
-      {/* 3. Active Plans & Live Yield Reactor Section */}
-      <motion.section
-        initial={{ opacity: 0, y: 12 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.32, delay: 0.06, ease: [0.16, 1, 0.3, 1] }}
-        className={`neon-border-wrap shadow-2xl shadow-[#0D0221]/80 ${
-          screenPrefs.neonBorders ? '' : 'neon-border-static'
-        }`}
-      >
-        <div className="neon-border-inner royal-glow-panel p-5 sm:p-6 space-y-5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[#FDE68A]/20">
-            <div className="flex items-center gap-3.5">
-              <span className="relative flex items-center justify-center shrink-0">
-                <span
-                  aria-hidden="true"
-                  className="absolute inset-0 rounded-full bg-amber-400/25 blur-lg pointer-events-none"
-                />
-                <DashPngIcon
-                  name="reactor"
-                  alt="Active Plans"
-                  className="relative z-10 w-12 h-12"
-                />
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-1.5 min-w-0 flex-1">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="w-7 h-7 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                <RoyalSvg kind="whatsapp" className="w-4 h-4" />
               </span>
-              <div>
-                <h2 className="font-display text-base sm:text-lg font-bold text-[#FDE68A]">
-                  Active Plans &amp; Next Income Timer
-                </h2>
-                <p className="text-xs text-[#E9D5FF] tabular-nums">
-                  {activePlans.length > 0
-                    ? `${activePlans.length} Active · Generating Rs. ${totalDailyOutput.toLocaleString()} every 24h`
-                    : 'Instant first profit on activation · Recurring payouts every 24 hours'}
-                </p>
-              </div>
+              <span className="text-xs font-extrabold text-[#FDE68A]">
+                🎁 Free Reward · Rs. {db.settings.whatsappRewardAmount}
+              </span>
+              <PakistanBadge />
             </div>
 
+            <p className="font-urdu text-sm sm:text-base text-white text-right leading-relaxed" dir="rtl">
+              اگر آپ کو فری میں{' '}
+              <span className="font-bold text-[#FDE68A]">
+                {db.settings.whatsappRewardAmount} روپے
+              </span>{' '}
+              چاہیے تو واٹس ایپ چینل کو فالو کریں اور اسکرین شاٹ اپلوڈ کریں
+            </p>
+          </div>
+
+          <div className="grid grid-cols-2 sm:flex sm:flex-col gap-2 sm:w-48 shrink-0">
+            <button
+              type="button"
+              onClick={handleFollowChannel}
+              className="min-h-[40px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer border border-emerald-300/45"
+            >
+              <RoyalSvg kind="whatsapp" className="w-4 h-4 shrink-0" />
+              <span className="truncate">Follow Channel</span>
+            </button>
+
+            {currentUser.whatsappRewardStatus === 'approved' ? (
+              <div className="min-h-[40px] px-3 rounded-xl bg-emerald-500/20 border border-emerald-400/50 text-emerald-200 text-xs font-bold flex items-center justify-center gap-1.5">
+                <RoyalSvg kind="check" className="w-4 h-4 shrink-0" />
+                <span className="truncate">Approved</span>
+              </div>
+            ) : currentUser.whatsappRewardStatus === 'pending' ? (
+              <div className="min-h-[40px] px-3 rounded-xl bg-amber-500/20 border border-amber-400/50 text-[#FDE68A] text-xs font-bold flex items-center justify-center text-center">
+                Pending Review
+              </div>
+            ) : (
+              <label className="min-h-[40px] px-3 rounded-xl royal-btn-gold text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer">
+                <RoyalSvg kind="upload" className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">
+                  {uploadingTask
+                    ? 'Uploading...'
+                    : currentUser.whatsappRewardStatus === 'rejected'
+                    ? 'Re-upload'
+                    : 'Upload Screenshot'}
+                </span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  disabled={uploadingTask}
+                  onChange={handleUploadWhatsappScreenshot}
+                  className="hidden"
+                />
+              </label>
+            )}
+          </div>
+        </div>
+
+        {taskMsg && <p className="text-xs font-medium text-emerald-300">{taskMsg}</p>}
+        {taskErr && <p className="text-xs font-medium text-red-300">{taskErr}</p>}
+      </section>
+
+      {/* 3. Quick Options Command Grid (Includes "View Plan List") */}
+      <section className="royal-glow-panel rounded-2xl border border-[#FDE68A]/35 p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <NavPngIcon name="home" alt="Quick Options" active className="w-6 h-6 shrink-0" />
+            <h2 className="font-display text-sm sm:text-base font-bold text-[#FDE68A]">
+              Quick Options
+            </h2>
+          </div>
+          <span className="text-[11px] text-purple-200/80">Malika PK Hub</span>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-2.5">
+          {quickOptions.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={opt.action}
+              className="group rounded-xl p-2 sm:p-2.5 bg-gradient-to-br from-[#340E6D] to-[#190538] border border-[#FDE68A]/35 hover:border-[#FDE68A] flex items-center gap-2 sm:gap-2.5 text-left transition-colors cursor-pointer min-w-0 min-h-[56px] sm:min-h-[60px] active:scale-[0.98]"
+            >
+              <span className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-[#15042F] border border-[#FDE68A]/25 flex items-center justify-center shrink-0">
+                {opt.iconKind === 'dash' ? (
+                  <DashPngIcon
+                    name={opt.iconName as 'recharge' | 'withdraw' | 'promo' | 'support'}
+                    alt={opt.label}
+                    className="w-6 h-6 sm:w-8 sm:h-8"
+                  />
+                ) : (
+                  <NavPngIcon
+                    name={opt.iconName as 'plans' | 'proofs' | 'team' | 'more'}
+                    alt={opt.label}
+                    active
+                    className="w-5 h-5 sm:w-7 sm:h-7"
+                  />
+                )}
+              </span>
+              <div className="min-w-0 flex-1">
+                <span className="block text-[11px] sm:text-xs font-bold text-[#FDE68A] truncate">
+                  {opt.label}
+                </span>
+                <span className="block text-[10px] sm:text-[10.5px] text-purple-200/80 truncate">
+                  {opt.sublabel}
+                </span>
+              </div>
+            </button>
+          ))}
+        </div>
+      </section>
+
+      {/* 4. Compact Active Plans & Next Income Timer */}
+      <section className="royal-glow-panel rounded-2xl border border-[#FDE68A]/35 p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-[#FDE68A]/15">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <DashPngIcon name="reactor" alt="Active Plans" className="w-8 h-8 shrink-0" />
+            <div className="min-w-0">
+              <h2 className="font-display text-sm sm:text-base font-bold text-[#FDE68A] truncate">
+                Active Plans &amp; Next Income Timer
+              </h2>
+              <p className="text-[11px] text-[#E9D5FF] tabular-nums truncate">
+                {activePlans.length > 0
+                  ? `${activePlans.length} Active · Rs. ${totalDailyOutput.toLocaleString()} / 24h`
+                  : 'Automated 24h royal profit payouts'}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('plans')}
+            className="px-3 py-1.5 rounded-xl royal-btn-glow text-xs font-bold whitespace-nowrap cursor-pointer shrink-0"
+          >
+            Plans →
+          </button>
+        </div>
+
+        {activePlans.length === 0 ? (
+          <div className="rounded-xl bg-[#180533]/85 border border-[#FDE68A]/25 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-xs sm:text-sm font-bold text-white">No Active Investment Plan</p>
+              <p className="text-[11px] text-purple-200/80 mt-0.5">
+                Activate any plan to receive instant first profit and daily withdrawals.
+              </p>
+            </div>
             <button
               type="button"
               onClick={() => onNavigate('plans')}
-              className="self-start sm:self-auto px-4 py-2.5 rounded-xl royal-btn-glow text-xs font-bold whitespace-nowrap cursor-pointer"
+              className="px-4 py-2 rounded-xl royal-btn-gold text-xs font-extrabold cursor-pointer whitespace-nowrap shrink-0"
             >
-              Browse Plans →
+              Activate Plan
             </button>
           </div>
+        ) : (
+          <div className="grid md:grid-cols-2 gap-3">
+            {activePlans.map((up) => (
+              <ActivePlanCompactCard key={up.id} up={up} />
+            ))}
+          </div>
+        )}
+      </section>
 
-          {activePlans.length === 0 ? (
-            <div className="grid lg:grid-cols-12 gap-5 items-center rounded-2xl bg-[#180533]/90 border border-[#FDE68A]/35 p-5 sm:p-6">
-              <div className="lg:col-span-7 flex flex-col sm:flex-row items-center sm:items-start gap-4 text-center sm:text-left">
-                <div className="w-20 h-20 rounded-2xl bg-[#270A54]/90 border border-[#FDE68A]/45 flex items-center justify-center shrink-0 shadow-[0_0_24px_-4px_rgba(253,230,138,0.4)]">
-                  <DashPngIcon name="reactor" alt="Plan Yield" className="w-15 h-15" />
-                </div>
-                <div className="space-y-2">
-                  <h3 className="font-display text-lg font-bold text-white">
-                    No Active Investment Plan Yet
-                  </h3>
-                  <p className="text-xs sm:text-sm text-[#E9D5FF] leading-relaxed">
-                    Activate an investment plan to receive your first instant income immediately and
-                    unlock daily cash withdrawals.
-                  </p>
-                  <div className="pt-1">
-                    <button
-                      type="button"
-                      onClick={() => onNavigate('plans')}
-                      className="royal-sheen-btn px-6 py-2.5 rounded-xl royal-btn-gold text-xs font-bold cursor-pointer"
-                    >
-                      Explore Investment Plans
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              <div className="lg:col-span-5 grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-1 gap-2.5">
-                <div className="rounded-xl bg-[#24084D]/80 border border-[#FDE68A]/25 px-3.5 py-2.5 flex items-center gap-3">
-                  <span className="font-mono text-xs font-bold text-[#FDE68A]">01</span>
-                  <span className="text-xs text-purple-100">Pick a plan &amp; submit receipt</span>
-                </div>
-                <div className="rounded-xl bg-[#24084D]/80 border border-[#FDE68A]/25 px-3.5 py-2.5 flex items-center gap-3">
-                  <span className="font-mono text-xs font-bold text-[#FDE68A]">02</span>
-                  <span className="text-xs text-purple-100">
-                    Instant first income on approval
-                  </span>
-                </div>
-                <div className="rounded-xl bg-[#24084D]/80 border border-[#FDE68A]/25 px-3.5 py-2.5 flex items-center gap-3">
-                  <span className="font-mono text-xs font-bold text-[#FDE68A]">03</span>
-                  <span className="text-xs text-purple-100">
-                    Automatic 24h profits &amp; payouts
-                  </span>
-                </div>
-              </div>
-            </div>
-          ) : (
-            <div className="grid md:grid-cols-2 gap-4">
-              {activePlans.map((up) => {
-                const progressPct = computeCycleProgressPercent(up.nextPayoutAt, nowMs);
-                const earnedSoFar = up.dailyProfit * up.totalCyclesPaid;
-                return (
-                  <div
-                    key={up.id}
-                    className="rounded-2xl border border-[#FDE68A]/45 bg-gradient-to-br from-[#2B0B5C]/95 via-[#1C063E]/98 to-[#15042F] p-5 flex flex-col justify-between gap-4 shadow-[0_14px_32px_-12px_rgba(10,2,26,0.9),0_0_20px_-6px_rgba(253,230,138,0.28)]"
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-11 h-11 rounded-xl bg-[#160430] border border-[#FDE68A]/40 flex items-center justify-center shrink-0">
-                          <DashPngIcon name="reactor" alt={up.planName} className="w-9 h-9" />
-                        </div>
-                        <div className="min-w-0">
-                          <h3 className="font-display font-bold text-base sm:text-lg text-[#FDE68A] truncate">
-                            {up.planName}
-                          </h3>
-                          <p className="text-xs text-[#E9D5FF] mt-0.5 tabular-nums">
-                            Invested Rs. {up.investedAmount.toLocaleString()} · Daily Rs.{' '}
-                            {up.dailyProfit.toLocaleString()}
-                          </p>
-                        </div>
-                      </div>
-
-                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-400/55 text-[11px] font-bold text-emerald-200 whitespace-nowrap shrink-0">
-                        <RoyalSvg kind="check" className="w-3 h-3" />
-                        <span>{up.neverExpire ? 'Lifetime' : 'Active'}</span>
-                      </span>
-                    </div>
-
-                    {/* Glowing 24h Cycle Progress Bar */}
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between text-xs text-[#E9D5FF]">
-                        <span>24h Payout Cycle</span>
-                        <span className="font-mono font-bold text-[#FDE68A] tabular-nums">
-                          {progressPct}%
-                        </span>
-                      </div>
-                      <div className="h-2.5 w-full rounded-full bg-[#15042F] overflow-hidden border border-[#FDE68A]/25 p-[1px]">
-                        <div
-                          style={{ width: `${Math.max(5, progressPct)}%` }}
-                          className="h-full rounded-full bg-gradient-to-r from-[#9333EA] via-[#F59E0B] to-[#FEF3C7] shadow-[0_0_12px_rgba(253,230,138,0.65)] transition-all duration-500"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-3 pt-3 border-t border-[#FDE68A]/20">
-                      <div className="rounded-xl bg-[#15042F]/90 border border-[#FDE68A]/25 px-3 py-2">
-                        <span className="block text-[11px] text-[#E9D5FF]">
-                          Next Income Timer
-                        </span>
-                        <span className="font-mono text-lg font-bold text-white tabular-nums">
-                          {formatCountdown(up.nextPayoutAt, nowMs)}
-                        </span>
-                      </div>
-                      <div className="text-right">
-                        <span className="block text-xs text-[#E9D5FF] tabular-nums">
-                          Cycles Paid: {up.totalCyclesPaid}x
-                        </span>
-                        <span className="font-mono text-base font-bold text-emerald-300 tabular-nums">
-                          +Rs. {earnedSoFar.toLocaleString()}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
+      {/* 5. Compact Team Invite Strip */}
+      <section className="royal-glow-panel rounded-2xl border border-[#FDE68A]/35 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-10 h-10 rounded-xl bg-[#190535] border border-[#FDE68A]/35 flex items-center justify-center shrink-0">
+            <NavPngIcon name="team" alt="Team" active className="w-7 h-7" />
+          </div>
+          <div className="min-w-0">
+            <h2 className="font-display text-sm font-bold text-[#FDE68A] truncate">
+              3-Level Team Commissions ({totalTeamMembers} Members)
+            </h2>
+            <p className="text-[11px] text-purple-200/85 tabular-nums truncate">
+              Code: <span className="font-mono font-bold text-white">{currentUser.referralCode}</span>{' '}
+              · L1 {db.settings.level1Percent}% · L2 {db.settings.level2Percent}% · L3{' '}
+              {db.settings.level3Percent}%
+            </p>
+          </div>
         </div>
-      </motion.section>
 
-      {/* 4. Balanced Lower Row: Team Guild Booster & Free WhatsApp Reward */}
-      <div className="grid lg:grid-cols-12 gap-5 items-stretch">
-        {/* Left: Team Guild Invite Booster */}
-        <motion.section
-          initial={{ opacity: 0, y: 12 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.34, delay: 0.08, ease: [0.16, 1, 0.3, 1] }}
-          className="lg:col-span-5 royal-glow-panel rounded-3xl border border-[#FDE68A]/40 p-5 sm:p-6 flex flex-col justify-between gap-4"
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleCopyInvite}
+            className="flex-1 sm:flex-none px-3.5 py-2 rounded-xl royal-btn-gold text-xs font-bold cursor-pointer whitespace-nowrap"
+          >
+            {copiedInvite ? 'Copied!' : 'Copy Invite Link'}
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('team')}
+            className="flex-1 sm:flex-none px-3.5 py-2 rounded-xl royal-btn-glow text-xs font-semibold cursor-pointer whitespace-nowrap"
+          >
+            Open Team
+          </button>
+        </div>
+      </section>
+
+      {/* Floating Quick Action Buttons on Dashboard (Free Reward + Live Chat with Red Badge) */}
+      <div className="fixed bottom-20 lg:bottom-6 right-2.5 sm:right-5 z-30 flex flex-col items-end gap-2">
+        <button
+          type="button"
+          onClick={scrollToFreeReward}
+          className="px-3 py-1.5 sm:px-3.5 sm:py-2 rounded-full bg-gradient-to-r from-emerald-600 to-teal-700 hover:from-emerald-500 hover:to-teal-600 border border-[#FDE68A]/70 text-white shadow-lg text-[11px] sm:text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+          title="Jump to Free Reward"
         >
-          <div className="flex items-center gap-3.5">
-            <div className="w-12 h-12 rounded-2xl bg-[#190535]/90 border border-[#FDE68A]/40 flex items-center justify-center shrink-0">
-              <NavPngIcon name="team" alt="Team Guild" active className="w-10 h-10" />
-            </div>
-            <div>
-              <h2 className="font-display text-base sm:text-lg font-bold text-[#FDE68A]">
-                3-Level Team Rewards
-              </h2>
-              <p className="text-xs text-[#E9D5FF] tabular-nums">
-                {totalTeamMembers} Members · L1 {db.settings.level1Percent}% · L2{' '}
-                {db.settings.level2Percent}% · L3 {db.settings.level3Percent}%
-              </p>
-            </div>
-          </div>
+          <span>🎁</span>
+          <span>Free Reward</span>
+        </button>
 
-          <div className="rounded-2xl bg-[#160430]/85 border border-[#FDE68A]/25 px-4 py-3 flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <span className="block text-[11px] text-[#E9D5FF]">Your Invite Code</span>
-              <span className="font-mono text-sm font-bold text-[#FDE68A] tracking-wider">
-                {currentUser.referralCode}
-              </span>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={handleCopyInvite}
-                className="px-3.5 py-2 rounded-xl royal-btn-gold text-xs font-bold cursor-pointer whitespace-nowrap"
-              >
-                {copiedInvite ? 'Copied' : 'Copy Link'}
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('team')}
-                className="px-3.5 py-2 rounded-xl royal-btn-glow text-xs font-semibold cursor-pointer whitespace-nowrap"
-              >
-                Open Team
-              </button>
-            </div>
-          </div>
-        </motion.section>
-
-        {/* Right: Free Reward Urdu Banner */}
-        <motion.section
-          initial={{ opacity: 0, y: 12 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.34, delay: 0.1, ease: [0.16, 1, 0.3, 1] }}
-          className="lg:col-span-7 royal-glow-panel rounded-3xl border border-emerald-400/45 p-5 sm:p-6 flex flex-col justify-between gap-4"
+        <button
+          type="button"
+          onClick={() => onNavigate('live_chat')}
+          className="relative px-3.5 py-2 sm:px-4 sm:py-2.5 rounded-full royal-btn-gold border-2 border-[#FEF3C7] shadow-lg text-[11px] sm:text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+          title="Open VIP Live Chat"
         >
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-5 h-full">
-            <div className="space-y-2 flex-1">
-              <div className="flex items-center gap-2.5">
-                <span className="w-8 h-8 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-[0_0_16px_rgba(16,185,129,0.55)]">
-                  <RoyalSvg kind="whatsapp" className="w-4 h-4" />
-                </span>
-                <span className="text-xs font-bold text-[#FDE68A]">
-                  Free Reward · Rs. {db.settings.whatsappRewardAmount} (One Claim Per User)
-                </span>
-              </div>
-
-              <p className="font-urdu text-base sm:text-lg text-white text-right" dir="rtl">
-                اگر آپ کو فری میں{' '}
-                <span className="font-bold text-[#FDE68A]">
-                  {db.settings.whatsappRewardAmount} روپے
-                </span>{' '}
-                چاہیے تو واٹس ایپ چینل کو فالو کریں اور اسکرین شاٹ اپلوڈ کریں
-              </p>
-            </div>
-
-            <div className="flex flex-col gap-2.5 sm:w-56 shrink-0">
-              <button
-                type="button"
-                onClick={handleFollowChannel}
-                className="h-11 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer transition-colors border border-emerald-300/40 shadow-[0_6px_20px_-6px_rgba(16,185,129,0.65)]"
-              >
-                <RoyalSvg kind="whatsapp" className="w-4 h-4" />
-                <span>Follow Channel</span>
-              </button>
-
-              {currentUser.whatsappRewardStatus === 'approved' ? (
-                <div className="h-11 px-4 rounded-xl bg-emerald-500/20 border border-emerald-400/50 text-emerald-200 text-xs font-semibold flex items-center justify-center gap-2">
-                  <RoyalSvg kind="check" className="w-4 h-4" />
-                  <span>Approved · Rs. {db.settings.whatsappRewardAmount}</span>
-                </div>
-              ) : currentUser.whatsappRewardStatus === 'pending' ? (
-                <div className="h-11 px-4 rounded-xl bg-amber-500/20 border border-amber-400/50 text-[#FDE68A] text-xs font-semibold flex items-center justify-center">
-                  Pending Admin Review
-                </div>
-              ) : (
-                <label className="h-11 px-4 rounded-xl royal-btn-glow text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer">
-                  <RoyalSvg kind="upload" className="w-4 h-4" />
-                  <span>
-                    {uploadingTask
-                      ? 'Uploading...'
-                      : currentUser.whatsappRewardStatus === 'rejected'
-                      ? 'Re-upload Screenshot'
-                      : 'Upload Screenshot'}
-                  </span>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    disabled={uploadingTask}
-                    onChange={handleUploadWhatsappScreenshot}
-                    className="hidden"
-                  />
-                </label>
-              )}
-            </div>
-          </div>
-
-          {taskMsg && <p className="text-xs font-medium text-emerald-300">{taskMsg}</p>}
-          {taskErr && <p className="text-xs font-medium text-red-300">{taskErr}</p>}
-        </motion.section>
+          <RoyalSvg kind="chat" className="w-4 h-4 shrink-0" />
+          <span>Live Chat</span>
+          {unreadChatCount > 0 && (
+            <span
+              className="absolute -top-2 -right-1.5 min-w-[20px] h-5 px-1 rounded-full bg-rose-600 border-2 border-[#1B0738] text-white font-mono text-[10px] font-black flex items-center justify-center shadow-md animate-pulse"
+              aria-label={`${unreadChatCount} unread messages`}
+            >
+              {unreadChatCount > 9 ? '9+' : unreadChatCount}
+            </span>
+          )}
+        </button>
       </div>
     </div>
   );

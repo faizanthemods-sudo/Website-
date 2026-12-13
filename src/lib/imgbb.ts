@@ -5,42 +5,54 @@ export function sanitizeUrl(url?: string | null): string {
     trimmed.startsWith('https://') ||
     trimmed.startsWith('http://') ||
     trimmed.startsWith('/') ||
-    trimmed.startsWith('data:image/')
+    trimmed.startsWith('data:image/') ||
+    trimmed.startsWith('blob:')
   ) {
     return trimmed;
   }
   return '';
 }
 
-function compressImageToDataUrl(file: File, maxDim = 800, quality = 0.78): Promise<string> {
+export function compressImageToDataUrl(file: File, maxDim = 900, quality = 0.78): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
+      const rawResult = String(reader.result || '');
       const img = new Image();
       img.onload = () => {
-        const canvas = document.createElement('canvas');
-        let { width, height } = img;
-        if (width > maxDim || height > maxDim) {
-          if (width >= height) {
-            height = Math.round((height * maxDim) / width);
-            width = maxDim;
-          } else {
-            width = Math.round((width * maxDim) / height);
-            height = maxDim;
+        try {
+          const canvas = document.createElement('canvas');
+          let { width, height } = img;
+          if (width > maxDim || height > maxDim) {
+            if (width >= height) {
+              height = Math.round((height * maxDim) / width);
+              width = maxDim;
+            } else {
+              width = Math.round((width * maxDim) / height);
+              height = maxDim;
+            }
           }
+          canvas.width = Math.max(1, width);
+          canvas.height = Math.max(1, height);
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(rawResult);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          resolve(canvas.toDataURL('image/jpeg', quality));
+        } catch {
+          resolve(rawResult);
         }
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve(String(reader.result));
-          return;
-        }
-        ctx.drawImage(img, 0, 0, width, height);
-        resolve(canvas.toDataURL('image/jpeg', quality));
       };
-      img.onerror = () => reject(new Error('Invalid image file'));
-      img.src = String(reader.result);
+      img.onerror = () => {
+        if (rawResult.startsWith('data:image/')) {
+          resolve(rawResult);
+        } else {
+          reject(new Error('Invalid image file'));
+        }
+      };
+      img.src = rawResult;
     };
     reader.onerror = () => reject(new Error('Failed to read image'));
     reader.readAsDataURL(file);
@@ -56,31 +68,33 @@ export async function uploadImageToImgBB(
   file: File,
   imgbbApiKey: string
 ): Promise<ImageUploadResult> {
-  const cleanKey = imgbbApiKey.trim();
+  const cleanKey = (imgbbApiKey || '').trim();
 
   if (!cleanKey) {
-    // Graceful local compressed fallback when ImgBB key is not yet entered in Admin Settings
-    const dataUrl = await compressImageToDataUrl(file, 760, 0.76);
+    const dataUrl = await compressImageToDataUrl(file, 780, 0.76);
     return { url: dataUrl, viaImgBB: false };
   }
 
-  const formData = new FormData();
-  formData.append('image', file);
+  try {
+    const formData = new FormData();
+    formData.append('image', file);
 
-  const response = await fetch(`https://api.imgbb.com/1/upload?key=${encodeURIComponent(cleanKey)}`, {
-    method: 'POST',
-    body: formData,
-  });
+    const response = await fetch(`https://api.imgbb.com/1/upload?key=${encodeURIComponent(cleanKey)}`, {
+      method: 'POST',
+      body: formData,
+    });
 
-  if (!response.ok) {
-    throw new Error(`Image upload failed (${response.status}). Check your Image Hosting API key in Admin Panel.`);
+    if (response.ok) {
+      const payload = await response.json();
+      const hostedUrl = payload?.data?.display_url || payload?.data?.url;
+      if (hostedUrl && sanitizeUrl(hostedUrl)) {
+        return { url: hostedUrl, viaImgBB: true };
+      }
+    }
+  } catch {
+    // Fall back to compressed local data URL if ImgBB fails or is unreachable
   }
 
-  const payload = await response.json();
-  const hostedUrl = payload?.data?.display_url || payload?.data?.url;
-  if (!hostedUrl || !sanitizeUrl(hostedUrl)) {
-    throw new Error('Image hosting server did not return a valid image URL.');
-  }
-
-  return { url: hostedUrl, viaImgBB: true };
+  const fallbackDataUrl = await compressImageToDataUrl(file, 780, 0.75);
+  return { url: fallbackDataUrl, viaImgBB: false };
 }

@@ -115,6 +115,16 @@ async function startServer() {
         createdAt: r.created_at,
       }));
 
+    const rawPayload = (appStateRes.data?.payload || {}) as {
+      promoCodes?: unknown[];
+      settingsExtras?: Record<string, unknown>;
+      withdrawalExtras?: Record<string, Record<string, unknown>>;
+      userPlanExtras?: Record<string, Record<string, unknown>>;
+    };
+    const settingsExtras = rawPayload.settingsExtras || {};
+    const withdrawalExtras = rawPayload.withdrawalExtras || {};
+    const userPlanExtras = rawPayload.userPlanExtras || {};
+
       res.json({
         db: {
           users,
@@ -139,23 +149,30 @@ async function startServer() {
             isAvailable: Boolean(r.is_available),
             createdAt: r.created_at,
           })),
-          userPlans: (userPlansRes.data || []).map((r) => ({
-            id: r.id,
-            userId: r.user_id,
-            planId: r.plan_id,
-            planName: r.plan_name,
-            investedAmount: Number(r.invested_amount),
-            dailyProfit: Number(r.daily_profit),
-            neverExpire: Boolean(r.never_expire),
-            firstIncomeMode: r.first_income_mode,
-            activatedAt: r.activated_at,
-            nextPayoutAt: r.next_payout_at,
-            lastPayoutAt: r.last_payout_at || undefined,
-            expiresAt: r.expires_at || null,
-            totalCyclesPaid: Number(r.total_cycles_paid),
-            status: r.status,
-            activatedByAdmin: Boolean(r.activated_by_admin),
-          })),
+          userPlans: (userPlansRes.data || []).map((r) => {
+            const extra = userPlanExtras[String(r.id)] || {};
+            return {
+              id: r.id,
+              userId: r.user_id,
+              planId: r.plan_id,
+              planName: r.plan_name,
+              investedAmount: Number(r.invested_amount),
+              dailyProfit: Number(r.daily_profit),
+              neverExpire: Boolean(r.never_expire),
+              firstIncomeMode: r.first_income_mode,
+              activatedAt: r.activated_at,
+              nextPayoutAt: r.next_payout_at,
+              lastPayoutAt: r.last_payout_at || undefined,
+              expiresAt: r.expires_at || null,
+              totalCyclesPaid: Number(r.total_cycles_paid),
+              status: extra.status || r.status,
+              activatedByAdmin: Boolean(r.activated_by_admin),
+              isLeaderPlan: extra.isLeaderPlan,
+              teamLeaderTarget: extra.teamLeaderTarget,
+              targetDeadline: extra.targetDeadline,
+              targetAchieved: extra.targetAchieved,
+            };
+          }),
           deposits: (depositsRes.data || []).map((r) => ({
             id: r.id,
             userId: r.user_id,
@@ -172,22 +189,28 @@ async function startServer() {
             createdAt: r.created_at,
             reviewedAt: r.reviewed_at || undefined,
           })),
-          withdrawals: (withdrawalsRes.data || []).map((r) => ({
-            id: r.id,
-            userId: r.user_id,
-            userName: r.user_name,
-            userPhone: r.user_phone,
-            methodName: r.method_name,
-            accountNumber: r.account_number,
-            holderName: r.holder_name,
-            grossAmount: Number(r.gross_amount),
-            taxPercent: Number(r.tax_percent),
-            taxAmount: Number(r.tax_amount),
-            netAmount: Number(r.net_amount),
-            status: r.status,
-            createdAt: r.created_at,
-            reviewedAt: r.reviewed_at || undefined,
-          })),
+          withdrawals: (withdrawalsRes.data || []).map((r) => {
+            const extra = withdrawalExtras[String(r.id)] || {};
+            return {
+              id: r.id,
+              userId: r.user_id,
+              userName: r.user_name,
+              userPhone: r.user_phone,
+              methodName: r.method_name,
+              accountNumber: r.account_number,
+              holderName: r.holder_name,
+              grossAmount: Number(r.gross_amount),
+              taxPercent: Number(r.tax_percent),
+              taxAmount: Number(r.tax_amount),
+              netAmount: Number(r.net_amount),
+              taxMode: extra.taxMode,
+              taxPaymentScreenshotUrl: extra.taxPaymentScreenshotUrl,
+              taxTransactionNote: extra.taxTransactionNote,
+              status: r.status,
+              createdAt: r.created_at,
+              reviewedAt: r.reviewed_at || undefined,
+            };
+          }),
           proofs: (proofsRes.data || []).map((r) => ({
             id: r.id,
             userId: r.user_id,
@@ -221,9 +244,7 @@ async function startServer() {
             meta: r.meta || undefined,
             createdAt: r.created_at,
           })),
-          promoCodes: Array.isArray((appStateRes.data?.payload as { promoCodes?: unknown[] } | null)?.promoCodes)
-            ? ((appStateRes.data?.payload as { promoCodes: unknown[] }).promoCodes)
-            : [],
+          promoCodes: Array.isArray(rawPayload.promoCodes) ? rawPayload.promoCodes : [],
           chatRelayQueue: (chatRes.data || []).map((r) => ({
             id: r.id,
             threadUserId: r.thread_user_id,
@@ -244,10 +265,17 @@ async function startServer() {
                 minDeposit: Number(settingsRes.data.min_deposit),
                 minWithdrawal: Number(settingsRes.data.min_withdrawal),
                 withdrawalTaxPercent: Number(settingsRes.data.withdrawal_tax_percent),
+                withdrawalTaxMode: settingsExtras.withdrawalTaxMode || 'deduct_from_amount',
+                taxPaymentMethodName: settingsExtras.taxPaymentMethodName ?? 'Easypaisa',
+                taxPaymentAccountNumber: settingsExtras.taxPaymentAccountNumber ?? '03451234567',
+                taxPaymentHolderName: settingsExtras.taxPaymentHolderName ?? 'Malika Finance Desk',
                 level1Percent: Number(settingsRes.data.level1_percent),
                 level2Percent: Number(settingsRes.data.level2_percent),
                 level3Percent: Number(settingsRes.data.level3_percent),
                 teamLeader24hTarget: Number(settingsRes.data.team_leader_24h_target),
+                discountEnabled: Boolean(settingsExtras.discountEnabled ?? false),
+                discountPercent: Number(settingsExtras.discountPercent ?? 10),
+                planListPosterUrl: settingsExtras.planListPosterUrl ?? undefined,
                 withdrawalRules: Array.isArray(settingsRes.data.withdrawal_rules)
                   ? settingsRes.data.withdrawal_rules
                   : [],
@@ -295,10 +323,51 @@ async function startServer() {
         { onConflict: 'id' }
       );
 
+      const settingsExtras = {
+        withdrawalTaxMode: db.settings.withdrawalTaxMode,
+        taxPaymentMethodName: db.settings.taxPaymentMethodName,
+        taxPaymentAccountNumber: db.settings.taxPaymentAccountNumber,
+        taxPaymentHolderName: db.settings.taxPaymentHolderName,
+        discountEnabled: db.settings.discountEnabled,
+        discountPercent: db.settings.discountPercent,
+        planListPosterUrl: db.settings.planListPosterUrl,
+      };
+      const withdrawalExtras: Record<string, Record<string, unknown>> = {};
+      if (Array.isArray(db.withdrawals)) {
+        for (const w of db.withdrawals as Record<string, unknown>[]) {
+          if (w.taxMode || w.taxPaymentScreenshotUrl || w.taxTransactionNote) {
+            withdrawalExtras[String(w.id)] = {
+              taxMode: w.taxMode,
+              taxPaymentScreenshotUrl: w.taxPaymentScreenshotUrl,
+              taxTransactionNote: w.taxTransactionNote,
+            };
+          }
+        }
+      }
+      const userPlanExtras: Record<string, Record<string, unknown>> = {};
+      if (Array.isArray(db.userPlans)) {
+        for (const up of db.userPlans as Record<string, unknown>[]) {
+          if (up.isLeaderPlan || up.status === 'expired' || up.teamLeaderTarget || up.targetDeadline || up.targetAchieved) {
+            userPlanExtras[String(up.id)] = {
+              status: up.status,
+              isLeaderPlan: up.isLeaderPlan,
+              teamLeaderTarget: up.teamLeaderTarget,
+              targetDeadline: up.targetDeadline,
+              targetAchieved: up.targetAchieved,
+            };
+          }
+        }
+      }
+
       await supabaseAdmin.from('malika_app_state').upsert(
         {
           id: 'primary',
-          payload: { promoCodes: Array.isArray(db.promoCodes) ? db.promoCodes : [] },
+          payload: {
+            promoCodes: Array.isArray(db.promoCodes) ? db.promoCodes : [],
+            settingsExtras,
+            withdrawalExtras,
+            userPlanExtras,
+          },
           updated_at: new Date().toISOString(),
         },
         { onConflict: 'id' }
@@ -396,7 +465,7 @@ async function startServer() {
             last_payout_at: up.lastPayoutAt ?? null,
             expires_at: up.expiresAt ?? null,
             total_cycles_paid: up.totalCyclesPaid,
-            status: up.status,
+            status: up.status === 'expired' ? 'completed' : up.status,
             activated_by_admin: up.activatedByAdmin,
           })),
           { onConflict: 'id' }
@@ -540,6 +609,39 @@ async function startServer() {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Failed to persist relational state',
       });
+    }
+  });
+
+  app.post('/api/auth/resolve-referral', async (req, res) => {
+    if (!supabaseAdmin) {
+      res.status(204).end();
+      return;
+    }
+    const cleanCode = String(req.body?.code || '')
+      .trim()
+      .replace(/\s+/g, '')
+      .toUpperCase();
+    if (!cleanCode) {
+      res.json({ referralCode: null });
+      return;
+    }
+    try {
+      const { data: uplineRow, error } = await supabaseAdmin
+        .from('users')
+        .select('referral_code, name')
+        .ilike('referral_code', cleanCode)
+        .maybeSingle();
+      if (error) {
+        res.status(500).json({ error: error.message });
+        return;
+      }
+      if (!uplineRow) {
+        res.status(404).json({ error: 'Referral code not found. Leave it blank if you do not have one.' });
+        return;
+      }
+      res.json({ referralCode: String(uplineRow.referral_code), sponsorName: String(uplineRow.name || '') });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Referral lookup failed' });
     }
   });
 

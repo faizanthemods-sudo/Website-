@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="royalBg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3B0D70" />
+      <stop offset="55%" stop-color="#220647" />
+      <stop offset="100%" stop-color="#120229" />
+    </linearGradient>
+    <linearGradient id="royalGold" x1="12" y1="14" x2="52" y2="50" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FEF3C7" />
+      <stop offset="45%" stop-color="#FACC15" />
+      <stop offset="100%" stop-color="#D97706" />
+    </linearGradient>
+    <linearGradient id="royalGem" x1="28" y1="30" x2="36" y2="42" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34D399" />
+      <stop offset="100%" stop-color="#059669" />
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#royalBg)" stroke="url(#royalGold)" stroke-width="3" />
+  <path
+    d="M14 43L11 23L22.5 31.5L32 16L41.5 31.5L53 23L50 43H14Z"
+    fill="url(#royalGold)"
+    stroke="#FEF3C7"
+    stroke-width="1.5"
+    stroke-linejoin="round"
+  />
+  <rect x="14" y="45.5" width="36" height="5" rx="2.5" fill="url(#royalGold)" />
+  <circle cx="11" cy="20.5" r="2.6" fill="#FEF3C7" />
+  <circle cx="32" cy="13.5" r="3.2" fill="#FEF3C7" />
+  <circle cx="53" cy="20.5" r="2.6" fill="#FEF3C7" />
+  <polygon points="32,29 36.5,35.5 32,40.5 27.5,35.5" fill="url(#royalGem)" stroke="#ECFDF5" stroke-width="1" />
+</svg>

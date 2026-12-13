@@ -1,15 +1,15 @@
-import { motion } from 'motion/react';
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { sanitizeUrl, uploadImageToImgBB } from '../lib/imgbb';
+import { uploadImageToImgBB } from '../lib/imgbb';
 import { generateId } from '../lib/store';
 import type { AppDatabase, InvestmentPlan, PaymentMethod, ScreenPreferences, User } from '../types';
 import {
   AiIconImage,
   DashPngIcon,
   NavPngIcon,
+  PaymentMethodBrandIcon,
+  ResilientImage,
   RoyalSvg,
-  SectionThumbnailBanner,
 } from './RoyalIcons';
 import { showToast } from './ToastPortal';
 
@@ -20,6 +20,7 @@ interface PlansAndDepositProps {
   onUpdateDb: (next: AppDatabase) => void;
   onBackHome: () => void;
   onModalOpenChange?: (open: boolean) => void;
+  onOpenPlanList: () => void;
 }
 
 export const PlansAndDeposit: React.FC<PlansAndDepositProps> = ({
@@ -29,6 +30,7 @@ export const PlansAndDeposit: React.FC<PlansAndDepositProps> = ({
   onUpdateDb,
   onBackHome,
   onModalOpenChange,
+  onOpenPlanList,
 }) => {
   const [selectedPlan, setSelectedPlan] = useState<InvestmentPlan | null>(null);
   const [step, setStep] = useState<'method' | 'pay'>('method');
@@ -39,7 +41,6 @@ export const PlansAndDeposit: React.FC<PlansAndDepositProps> = ({
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
 
-  // Notify AppShell to temporarily hide Header & Bottom Navigation while the payment popup is open
   useEffect(() => {
     onModalOpenChange?.(Boolean(selectedPlan));
   }, [selectedPlan, onModalOpenChange]);
@@ -52,17 +53,24 @@ export const PlansAndDeposit: React.FC<PlansAndDepositProps> = ({
 
   const activePlans = db.plans.filter((p) => p.isActive);
   const availableMethods = db.paymentMethods.filter((m) => m.isAvailable);
+  const discountPct = db.settings.discountEnabled
+    ? Math.min(90, Math.max(0, Number(db.settings.discountPercent || 0)))
+    : 0;
+
+  const getEffectivePrice = (price: number) =>
+    discountPct > 0 ? Math.max(1, Math.round(price * (1 - discountPct / 100))) : price;
 
   const openPlanDeposit = (plan: InvestmentPlan) => {
     setError('');
     setSuccessMsg('');
-    if (plan.price < db.settings.minDeposit) {
+    const effectivePrice = getEffectivePrice(plan.price);
+    if (!discountPct && effectivePrice < db.settings.minDeposit) {
       const msg = `Minimum deposit is Rs. ${db.settings.minDeposit.toLocaleString()}.`;
       setError(msg);
       showToast({ type: 'error', title: 'Minimum Deposit Required', message: msg });
       return;
     }
-    setSelectedPlan(plan);
+    setSelectedPlan({ ...plan, price: effectivePrice });
     setSelectedMethod(null);
     setStep('method');
     setScreenshotUrl('');
@@ -88,7 +96,11 @@ export const PlansAndDeposit: React.FC<PlansAndDepositProps> = ({
     try {
       const { url } = await uploadImageToImgBB(file, db.settings.imgbbApiKey);
       setScreenshotUrl(url);
-      showToast({ type: 'success', title: 'Screenshot Uploaded', message: 'Payment receipt attached.' });
+      showToast({
+        type: 'success',
+        title: 'Screenshot Uploaded',
+        message: 'Payment receipt attached.',
+      });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Screenshot upload failed.';
       setError(msg);
@@ -141,12 +153,12 @@ export const PlansAndDeposit: React.FC<PlansAndDepositProps> = ({
   const getPlanIcon = (index: number) => {
     const mod = index % 3;
     if (mod === 0) {
-      return <DashPngIcon name="recharge" alt="" className="w-11 h-11" />;
+      return <DashPngIcon name="recharge" alt="" className="w-8 h-8" />;
     }
     if (mod === 1) {
-      return <NavPngIcon name="plans" alt="" active className="w-11 h-11" />;
+      return <NavPngIcon name="plans" alt="" active className="w-8 h-8" />;
     }
-    return <DashPngIcon name="reactor" alt="" className="w-11 h-11" />;
+    return <DashPngIcon name="reactor" alt="" className="w-8 h-8" />;
   };
 
   const modalPortal =
@@ -156,19 +168,14 @@ export const PlansAndDeposit: React.FC<PlansAndDepositProps> = ({
             role="dialog"
             aria-modal="true"
             aria-labelledby="deposit-modal-title"
-            className="fixed inset-0 z-[9000] bg-[#0D021F]/88 backdrop-blur-xl flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
+            className="fixed inset-0 z-[9400] bg-[#0D021F]/92 flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
           >
-            <motion.div
-              initial={{ opacity: 0, scale: 0.96, y: 14 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-              className="w-full max-w-lg rounded-3xl overflow-hidden max-h-[92vh] flex flex-col bg-gradient-to-b from-[#2A0959] via-[#1C063E] to-[#14042E] border border-[#FDE68A]/60 shadow-[0_24px_64px_-12px_rgba(0,0,0,0.92),0_0_40px_-8px_rgba(168,85,247,0.5)] my-auto"
-            >
+            <div className="w-full max-w-lg rounded-3xl overflow-hidden max-h-[92vh] flex flex-col bg-gradient-to-b from-[#2A0959] via-[#1C063E] to-[#14042E] border border-[#FDE68A]/60 shadow-2xl my-auto page-enter">
               {/* Modal Top Bar */}
-              <div className="px-5 sm:px-6 py-4 bg-gradient-to-r from-[#3D0D74] via-[#541499] to-[#320A61] border-b border-[#FDE68A]/35 text-white flex items-center justify-between gap-3">
+              <div className="px-5 py-4 bg-gradient-to-r from-[#3D0D74] via-[#541499] to-[#320A61] border-b border-[#FDE68A]/35 text-white flex items-center justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-0">
                   <div className="w-10 h-10 rounded-xl bg-[#180534]/85 border border-[#FDE68A]/45 flex items-center justify-center shrink-0">
-                    <DashPngIcon name="recharge" alt="Plan Checkout" className="w-8 h-8" />
+                    <DashPngIcon name="recharge" alt="Plan Checkout" className="w-7 h-7" />
                   </div>
                   <div className="min-w-0">
                     <h3
@@ -180,7 +187,7 @@ export const PlansAndDeposit: React.FC<PlansAndDepositProps> = ({
                         : `Pay via ${selectedMethod?.name}`}
                     </h3>
                     <p className="text-xs text-purple-100 tabular-nums font-semibold truncate">
-                      {selectedPlan.name} · Exact Rs. {selectedPlan.price.toLocaleString()}
+                      {selectedPlan.name} · Rs. {selectedPlan.price.toLocaleString()}
                     </p>
                   </div>
                 </div>
@@ -195,8 +202,8 @@ export const PlansAndDeposit: React.FC<PlansAndDepositProps> = ({
                 </button>
               </div>
 
-              {/* 2-Step Checkout Indicator */}
-              <div className="px-5 sm:px-6 pt-4 pb-1 grid grid-cols-2 gap-2.5 text-xs">
+              {/* 2-Step Indicator */}
+              <div className="px-5 pt-3.5 pb-1 grid grid-cols-2 gap-2.5 text-xs">
                 <div
                   className={`rounded-xl px-3 py-2 border font-semibold flex items-center gap-2 ${
                     step === 'method'
@@ -215,21 +222,20 @@ export const PlansAndDeposit: React.FC<PlansAndDepositProps> = ({
                   }`}
                 >
                   <span className="font-mono font-bold">02</span>
-                  <span className="truncate">Upload Screenshot</span>
+                  <span className="truncate">Upload Receipt</span>
                 </div>
               </div>
 
-              {/* Scrollable Checkout Body */}
-              <div className="p-5 sm:p-6 overflow-y-auto space-y-4">
-                {/* Exact Plan Amount Summary Banner */}
-                <div className="rounded-2xl bg-[#160430]/90 border border-[#FDE68A]/40 px-4 py-3 flex items-center justify-between">
-                  <div>
-                    <span className="block text-[11px] text-purple-200">Payable Plan Amount</span>
-                    <span className="text-xs font-semibold text-purple-100">
+              {/* Body */}
+              <div className="p-5 overflow-y-auto space-y-4">
+                <div className="rounded-2xl bg-[#160430]/90 border border-[#FDE68A]/40 px-4 py-3 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <span className="block text-[11px] text-purple-200">Payable Amount</span>
+                    <span className="text-xs font-semibold text-purple-100 truncate block">
                       {selectedPlan.name} · Daily Rs. {selectedPlan.dailyProfit.toLocaleString()}
                     </span>
                   </div>
-                  <span className="font-mono text-xl font-bold text-[#FDE68A] tabular-nums">
+                  <span className="font-mono text-xl font-bold text-[#FDE68A] tabular-nums shrink-0">
                     Rs. {selectedPlan.price.toLocaleString()}
                   </span>
                 </div>
@@ -248,15 +254,11 @@ export const PlansAndDeposit: React.FC<PlansAndDepositProps> = ({
                           Coming Soon
                         </p>
                         <p className="text-xs text-purple-200/80 mt-1">
-                          Payment gateways are currently being configured. Please check back shortly.
+                          Payment gateways are currently unavailable. Please check back shortly.
                         </p>
                       </div>
                     ) : (
                       <>
-                        <p className="text-xs text-purple-200/90">
-                          Choose an active payment method below to send Rs.{' '}
-                          {selectedPlan.price.toLocaleString()}:
-                        </p>
                         {db.paymentMethods.map((method) => (
                           <button
                             key={method.id}
@@ -267,38 +269,33 @@ export const PlansAndDeposit: React.FC<PlansAndDepositProps> = ({
                               !method.isAvailable
                                 ? 'bg-[#160430]/50 border-purple-400/20 opacity-55 cursor-not-allowed'
                                 : selectedMethod?.id === method.id
-                                ? 'bg-[#4C1D95]/85 border-[#FDE68A] ring-2 ring-[#FDE68A]/45 shadow-[0_0_20px_-4px_rgba(253,230,138,0.45)] cursor-pointer'
+                                ? 'bg-[#4C1D95]/85 border-[#FDE68A] ring-2 ring-[#FDE68A]/45 cursor-pointer'
                                 : 'bg-[#190537]/85 border-[#FDE68A]/30 hover:border-[#FDE68A]/70 cursor-pointer'
                             }`}
                           >
                             <div className="flex items-center gap-3 min-w-0">
-                              <img
-                                src={sanitizeUrl(method.logoUrl) || undefined}
-                                alt={method.name}
-                                referrerPolicy="no-referrer"
-                                className="w-11 h-11 rounded-xl object-cover border border-[#FDE68A]/40 shrink-0"
+                              <PaymentMethodBrandIcon
+                                methodName={method.name}
+                                logoUrl={method.logoUrl}
+                                className="w-10 h-10 shrink-0"
                               />
                               <div className="min-w-0">
                                 <p className="text-sm font-bold text-white truncate">
                                   {method.name}
                                 </p>
                                 <p className="text-xs text-purple-200/85 truncate">
-                                  {method.isAvailable
-                                    ? 'Screenshot Verification'
-                                    : 'Gateway Unavailable'}
+                                  {method.isAvailable ? 'Fast Verification' : 'Unavailable'}
                                 </p>
                               </div>
                             </div>
 
-                            {!method.isAvailable ? (
-                              <span className="text-xs font-bold text-[#FDE68A] whitespace-nowrap">
-                                Coming Soon
-                              </span>
-                            ) : (
-                              <span className="text-xs font-bold text-[#FDE68A] whitespace-nowrap">
-                                {selectedMethod?.id === method.id ? 'Selected ✓' : 'Select'}
-                              </span>
-                            )}
+                            <span className="text-xs font-bold text-[#FDE68A] whitespace-nowrap">
+                              {!method.isAvailable
+                                ? 'Unavailable'
+                                : selectedMethod?.id === method.id
+                                ? 'Selected ✓'
+                                : 'Select'}
+                            </span>
                           </button>
                         ))}
 
@@ -308,7 +305,7 @@ export const PlansAndDeposit: React.FC<PlansAndDepositProps> = ({
                           onClick={() => setStep('pay')}
                           className="royal-sheen-btn w-full h-12 rounded-xl royal-btn-gold font-bold text-sm disabled:opacity-45 cursor-pointer mt-2"
                         >
-                          Continue to Upload Screenshot
+                          Continue
                         </button>
                       </>
                     )}
@@ -318,11 +315,10 @@ export const PlansAndDeposit: React.FC<PlansAndDepositProps> = ({
                     <form onSubmit={handleSubmitDeposit} className="space-y-4">
                       <div className="rounded-2xl bg-[#160430]/85 border border-[#FDE68A]/35 p-4 space-y-3">
                         <div className="flex items-center gap-3">
-                          <img
-                            src={sanitizeUrl(selectedMethod.logoUrl)}
-                            alt={selectedMethod.name}
-                            referrerPolicy="no-referrer"
-                            className="w-10 h-10 rounded-xl object-cover border border-[#FDE68A]/40 shrink-0"
+                          <PaymentMethodBrandIcon
+                            methodName={selectedMethod.name}
+                            logoUrl={selectedMethod.logoUrl}
+                            className="w-10 h-10 shrink-0"
                           />
                           <div>
                             <p className="text-sm font-bold text-white">{selectedMethod.name}</p>
@@ -363,22 +359,18 @@ export const PlansAndDeposit: React.FC<PlansAndDepositProps> = ({
                         )}
                       </div>
 
-                      {/* Screenshot-Only Upload */}
                       <div>
                         <label className="block text-xs font-bold text-[#FDE68A] mb-2">
                           Upload Payment Screenshot
                         </label>
-                        <label className="w-full min-h-[84px] rounded-2xl border-2 border-dashed border-[#FDE68A]/60 bg-[#180534]/85 hover:bg-[#2E1065]/80 flex flex-col items-center justify-center gap-1.5 text-xs font-semibold text-[#FDE68A] cursor-pointer px-4 py-4 transition-colors text-center">
+                        <label className="w-full min-h-[76px] rounded-2xl border-2 border-dashed border-[#FDE68A]/60 bg-[#180534]/85 hover:bg-[#2E1065]/80 flex flex-col items-center justify-center gap-1 text-xs font-semibold text-[#FDE68A] cursor-pointer px-4 py-3 transition-colors text-center">
                           <RoyalSvg kind="upload" className="w-5 h-5" />
                           <span>
                             {uploading
-                              ? 'Uploading payment screenshot...'
+                              ? 'Processing receipt...'
                               : screenshotUrl
-                              ? 'Payment Screenshot Ready · Tap to Change'
-                              : 'Tap to Upload Payment Screenshot'}
-                          </span>
-                          <span className="text-[11px] font-normal text-purple-200/80">
-                            Upload screenshot and submit your deposit request
+                              ? 'Payment Receipt Attached · Tap to Change'
+                              : 'Tap to Upload Payment Receipt'}
                           </span>
                           <input
                             type="file"
@@ -388,12 +380,14 @@ export const PlansAndDeposit: React.FC<PlansAndDepositProps> = ({
                           />
                         </label>
                         {screenshotUrl && (
-                          <img
-                            src={sanitizeUrl(screenshotUrl)}
-                            alt="Payment receipt preview"
-                            referrerPolicy="no-referrer"
-                            className="mt-3 w-full max-h-48 object-contain rounded-xl border border-[#FDE68A]/40 bg-[#120426]"
-                          />
+                          <div className="mt-3 rounded-xl border border-[#FDE68A]/40 bg-[#120426] p-1.5 flex items-center justify-center">
+                            <ResilientImage
+                              src={screenshotUrl}
+                              alt="Payment receipt preview"
+                              fallbackLabel="Receipt Attached"
+                              className="max-h-44 max-w-full object-contain rounded-lg"
+                            />
+                          </div>
                         )}
                       </div>
 
@@ -417,70 +411,59 @@ export const PlansAndDeposit: React.FC<PlansAndDepositProps> = ({
                   )
                 )}
               </div>
-            </motion.div>
+            </div>
           </div>,
           document.body
         )
       : null;
 
   return (
-    <div className="space-y-6 sm:space-y-7">
-      <SectionThumbnailBanner
-        thumb="plans"
-        icon="recharge"
-        title="Royal Investment Plans & Recharge"
-        subtitle="Instant first income upon approval · Automated 24-hour royal yield cycles"
-        rightSlot={
+    <div className="space-y-4 pb-8">
+      {/* Compact Header Strip with "View Plan List" Button */}
+      <div className="flex items-center justify-between gap-2.5 flex-wrap">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <NavPngIcon name="plans" alt="Plans" active className="w-7 h-7 shrink-0" />
+          <h1 className="font-display text-lg sm:text-xl font-bold text-[#FDE68A] truncate">
+            Investment Plans
+          </h1>
+          {discountPct > 0 && (
+            <span className="px-2 py-0.5 rounded-lg bg-emerald-500/20 border border-emerald-400/50 text-emerald-200 text-[10px] font-extrabold shrink-0">
+              {discountPct}% OFF
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenPlanList}
+            className="px-3.5 py-2 rounded-xl royal-btn-gold text-xs font-extrabold cursor-pointer whitespace-nowrap flex items-center gap-1.5"
+          >
+            <span>📜</span>
+            <span>View Plan List</span>
+          </button>
           <button
             type="button"
             onClick={onBackHome}
-            className="px-4 py-2.5 rounded-xl royal-btn-glow text-xs font-bold cursor-pointer whitespace-nowrap"
+            className="px-3 py-2 rounded-xl royal-btn-glow text-xs font-bold cursor-pointer whitespace-nowrap"
           >
-            ← Back to Home
+            Back
           </button>
-        }
-      />
-
-      {/* Rich Treasury Overview Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-        <div className="royal-glow-panel rounded-2xl border border-[#FDE68A]/35 p-4">
-          <span className="block text-xs text-[#E9D5FF]">Minimum Recharge</span>
-          <span className="font-mono text-lg font-bold text-[#FDE68A] tabular-nums mt-0.5 block">
-            Rs. {db.settings.minDeposit.toLocaleString()}
-          </span>
-        </div>
-        <div className="royal-glow-panel rounded-2xl border border-[#FDE68A]/35 p-4">
-          <span className="block text-xs text-[#E9D5FF]">Available Plans</span>
-          <span className="font-mono text-lg font-bold text-white tabular-nums mt-0.5 block">
-            {activePlans.length} Royal Tiers
-          </span>
-        </div>
-        <div className="royal-glow-panel rounded-2xl border border-[#FDE68A]/35 p-4">
-          <span className="block text-xs text-[#E9D5FF]">Payout Cycle</span>
-          <span className="font-mono text-lg font-bold text-emerald-300 tabular-nums mt-0.5 block">
-            Every 24 Hours
-          </span>
-        </div>
-        <div className="royal-glow-panel rounded-2xl border border-[#FDE68A]/35 p-4">
-          <span className="block text-xs text-[#E9D5FF]">Verified Gateways</span>
-          <span className="font-mono text-lg font-bold text-[#FDE68A] tabular-nums mt-0.5 block">
-            {availableMethods.length} Active
-          </span>
         </div>
       </div>
 
       {successMsg && (
-        <div className="p-4 rounded-2xl bg-emerald-500/20 border border-emerald-400/55 text-emerald-100 text-sm font-medium">
+        <div className="p-3.5 rounded-2xl bg-emerald-500/20 border border-emerald-400/55 text-emerald-100 text-xs sm:text-sm font-medium">
           {successMsg}
         </div>
       )}
       {error && !selectedPlan && (
-        <div className="p-4 rounded-2xl bg-red-500/20 border border-red-400/55 text-red-100 text-sm font-medium">
+        <div className="p-3.5 rounded-2xl bg-red-500/20 border border-red-400/55 text-red-100 text-xs sm:text-sm font-medium">
           {error}
         </div>
       )}
 
-      {/* Plans Grid */}
+      {/* Clean Redesigned Plan Cards Only (Purple + Gold Reference Layout) */}
       {activePlans.length === 0 ? (
         <div className="royal-glow-panel rounded-3xl border border-[#FDE68A]/40 p-10 text-center">
           <AiIconImage name="recharge" alt="No Plans" className="w-14 h-14 mx-auto mb-3" />
@@ -490,101 +473,110 @@ export const PlansAndDeposit: React.FC<PlansAndDepositProps> = ({
           </p>
         </div>
       ) : (
-        <div className="grid md:grid-cols-2 gap-5">
+        <div className="grid md:grid-cols-2 gap-4">
           {activePlans.map((plan, index) => {
+            const effectivePrice = getEffectivePrice(plan.price);
             const totalReturn = plan.neverExpire
-              ? 'Unlimited Lifetime'
+              ? 'Lifetime'
               : `Rs. ${(plan.dailyProfit * plan.durationDays).toLocaleString()}`;
-            const roiPercent =
-              !plan.neverExpire && plan.price > 0
-                ? Math.round(((plan.dailyProfit * plan.durationDays) / plan.price) * 100)
-                : null;
 
             return (
-              <motion.div
+              <div
                 key={plan.id}
-                initial={{ opacity: 0, y: 12 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.25, delay: Math.min(index * 0.05, 0.25) }}
-                className={`neon-border-wrap shadow-2xl shadow-[#0D0221]/80 ${
+                className={`neon-border-wrap shadow-xl shadow-[#0D0221]/80 ${
                   screenPrefs.neonBorders ? '' : 'neon-border-static'
                 }`}
               >
-                <div className="neon-border-inner royal-glow-panel p-5 sm:p-6 flex flex-col justify-between gap-5 h-full">
-                  <div className="space-y-4">
-                    {/* Plan Header with Shiny PNG Crest & Price */}
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="flex items-start gap-3.5 min-w-0">
-                        <span className="relative w-14 h-14 rounded-2xl bg-[#180534]/90 border border-[#FDE68A]/45 flex items-center justify-center shrink-0 shadow-[0_0_20px_-4px_rgba(253,230,138,0.4)]">
-                          {getPlanIcon(index)}
-                        </span>
-                        <div className="min-w-0">
-                          <span className="block text-[11px] font-mono font-bold text-[#E9D5FF]/85">
-                            Tier {String(index + 1).padStart(2, '0')} ·{' '}
-                            {plan.neverExpire ? 'Lifetime Royalty' : `${plan.durationDays} Days`}
+                <div className="neon-border-inner rounded-[20px] bg-gradient-to-br from-[#2B0A59] via-[#1C063E] to-[#14042E] p-4 flex flex-col gap-3.5 h-full">
+                  {/* Top Row: Crest + Tier/Rating/Name (Left) | Share Value / Investment Price (Right) */}
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="w-12 h-12 rounded-2xl bg-[#15042E] border-2 border-[#FDE68A]/65 flex items-center justify-center shrink-0 shadow-[0_0_16px_-4px_rgba(253,230,138,0.4)]">
+                        {getPlanIcon(index)}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="px-2 py-0.5 rounded-md bg-[#4C1D95]/75 border border-[#FDE68A]/40 text-[10px] font-bold text-[#FDE68A]">
+                            VIP {index + 1}
                           </span>
-                          <h2 className="font-display text-xl font-bold text-[#FDE68A] truncate mt-0.5">
-                            {plan.name}
-                          </h2>
-                          <p className="text-xs text-[#E9D5FF]/90 mt-1 line-clamp-2">
-                            {plan.description}
-                          </p>
+                          <span className="text-[11px] font-bold text-amber-300 flex items-center gap-0.5">
+                            <span>★</span>
+                            <span>4.9</span>
+                          </span>
                         </div>
+                        <h2 className="font-display text-base sm:text-lg font-bold text-white truncate mt-0.5">
+                          {plan.name}
+                        </h2>
                       </div>
+                    </div>
 
-                      <div className="text-right shrink-0">
-                        <span className="block text-[11px] text-[#E9D5FF]">Investment</span>
-                        <span className="font-mono text-xl font-bold tabular-nums royal-brand-shine">
+                    <div className="text-right shrink-0">
+                      <span className="block text-[9.5px] font-bold tracking-wider uppercase text-purple-200/75">
+                        Investment
+                      </span>
+                      {discountPct > 0 && (
+                        <span className="block font-mono text-[11px] text-purple-300/70 line-through tabular-nums">
                           Rs. {plan.price.toLocaleString()}
                         </span>
-                      </div>
-                    </div>
-
-                    {/* Quantitative Specs Grid */}
-                    <div className="grid grid-cols-3 gap-2.5 pt-4 border-t border-[#FDE68A]/20 text-center">
-                      <div className="bg-[#160430]/90 rounded-xl p-3 border border-[#FDE68A]/25">
-                        <span className="block text-[11px] text-[#E9D5FF]">Daily Profit</span>
-                        <span className="font-mono text-sm sm:text-base font-bold text-[#FDE68A] tabular-nums mt-0.5 block">
-                          Rs. {plan.dailyProfit.toLocaleString()}
-                        </span>
-                      </div>
-                      <div className="bg-[#160430]/90 rounded-xl p-3 border border-[#FDE68A]/25">
-                        <span className="block text-[11px] text-[#E9D5FF]">Duration</span>
-                        <span className="font-mono text-sm sm:text-base font-bold text-white tabular-nums mt-0.5 block">
-                          {plan.neverExpire ? 'No Expiry' : `${plan.durationDays}d`}
-                        </span>
-                      </div>
-                      <div className="bg-[#160430]/90 rounded-xl p-3 border border-emerald-400/30">
-                        <span className="block text-[11px] text-[#E9D5FF]">First Income</span>
-                        <span className="text-xs sm:text-sm font-bold text-emerald-300 mt-1 block">
-                          {plan.firstIncomeMode === 'instant' ? 'Instant' : 'After 24h'}
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Return Summary Row */}
-                    <div className="rounded-xl bg-[#160430]/80 border border-[#FDE68A]/25 px-4 py-2.5 flex items-center justify-between text-xs">
-                      <span className="text-[#E9D5FF]">
-                        Estimated Total Return
-                        {roiPercent !== null ? ` (${roiPercent}% Total)` : ''}
+                      )}
+                      <span className="font-mono text-lg sm:text-xl font-extrabold text-[#FDE68A] tabular-nums block leading-tight">
+                        Rs. {effectivePrice.toLocaleString()}
                       </span>
-                      <span className="font-mono font-bold text-sm text-[#FDE68A] tabular-nums">
+                    </div>
+                  </div>
+
+                  {/* Middle 3-Column Spec Box (Matching Reference Box) */}
+                  <div className="rounded-xl bg-[#14032C]/90 border border-[#FDE68A]/25 grid grid-cols-3 divide-x divide-[#FDE68A]/20 py-2.5 px-1 text-center">
+                    <div className="px-1 min-w-0">
+                      <span className="block text-[9px] min-[375px]:text-[9.5px] font-semibold tracking-wider uppercase text-purple-200/70 truncate">
+                        Daily Return
+                      </span>
+                      <span className="font-mono text-[11px] min-[375px]:text-xs sm:text-sm font-extrabold text-emerald-300 tabular-nums mt-0.5 block truncate">
+                        +Rs. {plan.dailyProfit.toLocaleString()}
+                      </span>
+                    </div>
+
+                    <div className="px-1 min-w-0">
+                      <span className="block text-[9px] min-[375px]:text-[9.5px] font-semibold tracking-wider uppercase text-purple-200/70 truncate">
+                        Tenure
+                      </span>
+                      <span className="font-mono text-[11px] min-[375px]:text-xs sm:text-sm font-extrabold text-white tabular-nums mt-0.5 block truncate">
+                        {plan.neverExpire ? 'Lifetime' : `${plan.durationDays} Days`}
+                      </span>
+                    </div>
+
+                    <div className="px-1 min-w-0">
+                      <span className="block text-[9px] min-[375px]:text-[9.5px] font-semibold tracking-wider uppercase text-purple-200/70 truncate">
+                        Total ROI
+                      </span>
+                      <span className="font-mono text-[11px] min-[375px]:text-xs sm:text-sm font-extrabold text-[#FDE68A] tabular-nums mt-0.5 block truncate">
                         {totalReturn}
                       </span>
                     </div>
                   </div>
 
-                  {/* Primary Plan CTA */}
-                  <button
-                    type="button"
-                    onClick={() => openPlanDeposit(plan)}
-                    className="royal-sheen-btn w-full h-12 rounded-xl royal-btn-gold font-bold text-sm cursor-pointer flex items-center justify-center gap-2.5"
-                  >
-                    <DashPngIcon name="recharge" alt="" glow={false} className="w-6 h-6" />
-                    <span>Recharge &amp; Activate · Rs. {plan.price.toLocaleString()}</span>
-                  </button>
+                  {/* Bottom Row: Fixed ROI Guaranteed + Pill Action CTA */}
+                  <div className="flex items-center justify-between gap-3 pt-0.5 mt-auto">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-300 min-w-0 truncate">
+                      <RoyalSvg kind="admin" className="w-4 h-4 shrink-0" />
+                      <span className="truncate">
+                        {plan.firstIncomeMode === 'instant'
+                          ? 'Instant First Profit'
+                          : 'Fixed ROI Guaranteed'}
+                      </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => openPlanDeposit(plan)}
+                      className="royal-sheen-btn px-5 py-2 rounded-full royal-btn-gold text-xs font-extrabold cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0 shadow-md"
+                    >
+                      <span>Activate</span>
+                      <RoyalSvg kind="chevron" className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
-              </motion.div>
+              </div>
             );
           })}
         </div>

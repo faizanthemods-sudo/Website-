@@ -1,7 +1,5 @@
 import { AnimatePresence, motion } from 'motion/react';
-import React, { useEffect, useState } from 'react';
-import { AI_BACKGROUNDS } from '../lib/assets';
-import { getCachedAssetSrc } from '../lib/assetCache';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   generateId,
   generateReferralCode,
@@ -12,7 +10,12 @@ import {
 import { loginUserInSupabase, registerUserInSupabase } from '../lib/supabase';
 import type { AppDatabase, ScreenPreferences, User } from '../types';
 import { AnimatedRoyalBackdrop } from './AnimatedRoyalBackdrop';
-import { AiIconImage, MalikaLogoImage, RoyalSvg } from './RoyalIcons';
+import {
+  MalikaLogoImage,
+  PakistanFlagIcon,
+  PaymentMethodBrandIcon,
+  RoyalSvg,
+} from './RoyalIcons';
 
 interface AuthScreenProps {
   db: AppDatabase;
@@ -25,8 +28,19 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   screenPrefs,
   onAuthComplete,
 }) => {
-  // Sign In is FIRST, Sign Up is BESIDE IT (NO public Setup Admin option)
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [mode, setMode] = useState<'login' | 'register'>(() => {
+    if (typeof window === 'undefined') return 'login';
+    const params = new URLSearchParams(window.location.search);
+    const modeParam = (params.get('mode') || '').toLowerCase();
+    const wantsSignup =
+      Boolean(params.get('ref')) ||
+      params.get('signup') === '1' ||
+      modeParam === 'signup' ||
+      modeParam === 'register' ||
+      window.location.hash.toLowerCase().includes('signup');
+    return wantsSignup ? 'register' : 'login';
+  });
+
   const [firstName, setFirstName] = useState('');
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
@@ -36,12 +50,51 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [busy, setBusy] = useState(false);
   const [authStageText, setAuthStageText] = useState('');
 
+  const authSectionRef = useRef<HTMLElement | null>(null);
+  const loginPhoneRef = useRef<HTMLInputElement | null>(null);
+  const registerNameRef = useRef<HTMLInputElement | null>(null);
+
+  const scrollToAuthSection = useCallback(
+    (targetMode?: 'login' | 'register') => {
+      const nextMode = targetMode ?? mode;
+      if (targetMode) {
+        setMode(targetMode);
+        setError('');
+      }
+      window.setTimeout(() => {
+        authSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        window.setTimeout(() => {
+          if (nextMode === 'register') {
+            registerNameRef.current?.focus({ preventScroll: true });
+          } else {
+            loginPhoneRef.current?.focus({ preventScroll: true });
+          }
+        }, 300);
+      }, 20);
+    },
+    [mode]
+  );
+
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const refParam = params.get('ref');
+    const modeParam = (params.get('mode') || '').toLowerCase();
+    const wantsSignup =
+      Boolean(refParam) ||
+      params.get('signup') === '1' ||
+      modeParam === 'signup' ||
+      modeParam === 'register' ||
+      window.location.hash.toLowerCase().includes('signup');
+
     if (refParam) {
-      setReferralCode(refParam.trim().toUpperCase());
+      setReferralCode(refParam.trim().replace(/\s+/g, '').toUpperCase());
+    }
+    if (wantsSignup) {
       setMode('register');
+      const timer = window.setTimeout(() => {
+        authSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 150);
+      return () => window.clearTimeout(timer);
     }
   }, []);
 
@@ -51,7 +104,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     const cleanPhone = normalizePhone(phone);
 
     if (cleanPhone.length < 8) {
-      setError('Please enter a valid mobile number.');
+      setError('Please enter a valid Pakistani mobile number.');
       return;
     }
     if (!password) {
@@ -60,7 +113,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     }
 
     setBusy(true);
-    setAuthStageText('Verifying account with Supabase...');
+    setAuthStageText('Verifying account...');
     try {
       const passwordHash = await hashPassword(password);
       const { user, db: freshDb } = await loginUserInSupabase({
@@ -68,8 +121,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         passwordHash,
         defaultSettings: db.settings || getDefaultSettings(),
       });
-      setAuthStageText('Account verified! Opening Dashboard...');
-      await new Promise((r) => window.setTimeout(r, 320));
+      setAuthStageText('Opening Dashboard...');
+      await new Promise((r) => window.setTimeout(r, 250));
       onAuthComplete(user, freshDb);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to sign in. Please try again.');
@@ -86,11 +139,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     const cleanPhone = normalizePhone(phone);
 
     if (cleanName.length < 2) {
-      setError('Please enter your first name.');
+      setError('Please enter your name.');
       return;
     }
     if (cleanPhone.length < 8) {
-      setError('Please enter a valid phone number.');
+      setError('Please enter a valid Pakistani phone number.');
       return;
     }
     if (password.length < 6) {
@@ -99,7 +152,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     }
 
     setBusy(true);
-    setAuthStageText('Saving your account in Supabase...');
+    setAuthStageText('Creating account...');
     try {
       const passwordHash = await hashPassword(password);
       const urlHasRef = Boolean(new URLSearchParams(window.location.search).get('ref'));
@@ -109,13 +162,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         phone: cleanPhone,
         passwordHash,
         referralCode: generateReferralCode(cleanName),
-        enteredReferralCode: referralCode,
+        enteredReferralCode: referralCode.trim().replace(/\s+/g, '').toUpperCase(),
         urlHasRef,
         defaultSettings: db.settings || getDefaultSettings(),
         transactionId: generateId(),
       });
-      setAuthStageText('Account created! Opening Dashboard...');
-      await new Promise((r) => window.setTimeout(r, 350));
+      setAuthStageText('Opening Dashboard...');
+      await new Promise((r) => window.setTimeout(r, 250));
       onAuthComplete(user, freshDb);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Registration failed. Please try again.');
@@ -126,253 +179,300 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   };
 
   return (
-    <div className="min-h-screen relative flex items-center justify-center px-4 py-8 overflow-hidden">
+    <div className="min-h-screen relative flex flex-col items-center px-3.5 sm:px-6 py-4 sm:py-6 gap-4 sm:gap-5 overflow-x-hidden">
       <AnimatedRoyalBackdrop preferences={screenPrefs} />
 
-      <motion.div
-        initial={{ opacity: 0, y: 20, scale: 0.985 }}
-        animate={{ opacity: 1, y: 0, scale: 1 }}
-        transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
-        className={`w-full max-w-5xl neon-border-wrap shadow-2xl shadow-[#160530]/80 relative z-10 ${
+      {/* =====================================================================
+       * 1. Compact First Intro Section (Short, Clean & Pakistani-Themed)
+       * ===================================================================== */}
+      <section
+        aria-label="Malika Project Overview"
+        className={`w-full max-w-3xl neon-border-wrap shadow-xl shadow-[#0E0224]/80 relative z-10 ${
           screenPrefs.neonBorders ? '' : 'neon-border-static'
         }`}
       >
-        <div className="neon-border-inner grid lg:grid-cols-12 overflow-hidden">
-          {/* Left Panel: Complete Urdu Platform Introduction */}
-          <div className="lg:col-span-5 royal-velvet-card text-white p-7 sm:p-9 flex flex-col justify-between relative overflow-hidden">
-            <img
-              src={getCachedAssetSrc(AI_BACKGROUNDS.royalVelvet)}
-              alt=""
-              aria-hidden="true"
-              className="absolute inset-0 w-full h-full object-cover opacity-20 mix-blend-luminosity pointer-events-none"
-            />
-            <div className="relative z-10 space-y-5">
-              <div className="flex items-center gap-4">
-                <MalikaLogoImage className="w-16 h-16 shrink-0" />
-                <div>
-                  <h1 className="font-display text-2xl font-bold tracking-tight text-[#FDE68A]">
+        <div className="neon-border-inner relative overflow-hidden bg-gradient-to-br from-[#1C053C] via-[#102922] to-[#1A0638] p-4 sm:p-5 space-y-3.5">
+          {/* Header Row */}
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="relative shrink-0">
+                <MalikaLogoImage className="w-11 h-11 sm:w-12 sm:h-12" />
+                <span className="absolute -bottom-1 -right-1 rounded p-0.5 bg-[#01411C] border border-[#FDE68A]/70">
+                  <PakistanFlagIcon className="w-4 h-2.5 rounded-[1px] border-0 shadow-none" />
+                </span>
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h1 className="font-display text-lg sm:text-xl font-extrabold tracking-tight text-[#FDE68A]">
                     Malika Project
                   </h1>
-                  <p className="text-sm text-purple-100/95 font-urdu" dir="rtl">
-                    ملیکا پروجیکٹ — شاہی سرمایہ کاری پلیٹ فارم
-                  </p>
+                  <PakistanFlagIcon className="w-5 h-3.5" />
                 </div>
-              </div>
-
-              {/* Urdu Introduction Headline & Paragraph */}
-              <div dir="rtl" className="text-right space-y-2.5 pt-1">
-                <h2 className="font-urdu text-xl sm:text-2xl font-bold text-[#FDE68A] leading-loose">
-                  ملیکا پروجیکٹ میں خوش آمدید
-                </h2>
-                <p className="font-urdu text-sm sm:text-base text-purple-100/95 leading-loose">
-                  ایک جدید اور باوقار سرمایہ کاری پلیٹ فارم جہاں آپ اپنے پلانز کی مدد سے فوری منافع اور ہر چوبیس گھنٹے بعد خودکار آمدنی حاصل کر سکتے ہیں۔
+                <p className="font-urdu text-xs sm:text-sm text-emerald-100/95 truncate" dir="rtl">
+                  ملیکا پروجیکٹ — پاکستان کا شاہی سرمایہ کاری پلیٹ فارم
                 </p>
-              </div>
-
-              <div dir="rtl" className="space-y-3 border-t border-[#FDE68A]/25 pt-4 text-right">
-                <div className="flex items-center gap-3">
-                  <AiIconImage name="recharge" alt="Plans" className="w-10 h-10 shrink-0" />
-                  <div className="flex-1">
-                    <p className="font-urdu text-sm font-bold text-white">فوری پہلا منافع</p>
-                    <p className="font-urdu text-xs text-purple-200">
-                      پلان ایکٹیو ہوتے ہی پہلی کمائی اور ہر 24 گھنٹے بعد مسلسل منافع
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-3">
-                  <AiIconImage name="team" alt="Team" className="w-10 h-10 shrink-0" />
-                  <div className="flex-1">
-                    <p className="font-urdu text-sm font-bold text-white">3 لیول ٹیم کمیشن</p>
-                    <p className="font-urdu text-xs text-purple-200 tabular-nums">
-                      لیول 1 ({db.settings.level1Percent}%) · لیول 2 ({db.settings.level2Percent}%) · لیول 3 ({db.settings.level3Percent}%)
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-3">
-                  <AiIconImage name="proofs" alt="Proofs" className="w-10 h-10 shrink-0" />
-                  <div className="flex-1">
-                    <p className="font-urdu text-sm font-bold text-white">تصدیق شدہ پے آؤٹ پروفز</p>
-                    <p className="font-urdu text-xs text-purple-200">
-                      ودڈرال اسکرین شاٹ اپلوڈ کریں اور فوری انعام حاصل کریں
-                    </p>
-                  </div>
-                </div>
               </div>
             </div>
 
-            <div
-              dir="rtl"
-              className="relative z-10 mt-6 pt-4 border-t border-[#FDE68A]/20 flex items-center justify-between text-xs text-purple-200"
-            >
-              <span className="font-urdu">ملیکا پروجیکٹ آفیشل پورٹل</span>
-              {db.settings.registrationBonus > 0 && (
-                <span className="font-mono text-[#FDE68A] font-semibold tabular-nums" dir="ltr">
-                  +Rs. {db.settings.registrationBonus.toLocaleString()} Bonus
-                </span>
-              )}
+            {db.settings.registrationBonus > 0 && (
+              <span className="font-mono text-[11px] font-bold text-[#FDE68A] tabular-nums shrink-0">
+                +Rs. {db.settings.registrationBonus.toLocaleString()} Bonus
+              </span>
+            )}
+          </div>
+
+          {/* Concise Intro Details */}
+          <p className="font-urdu text-xs sm:text-sm text-purple-100/95 leading-relaxed text-right" dir="rtl">
+            فوری پہلا منافع، ہر 24 گھنٹے بعد خودکار آمدنی اور 3 لیول ٹیم کمیشن (
+            {db.settings.level1Percent}% / {db.settings.level2Percent}% / {db.settings.level3Percent}%)۔
+            ایزی پیسہ، جاز کیش اور بینک کے ذریعے تیز پے آؤٹس۔
+          </p>
+
+          {/* Compact 3-Metric Row + Pakistani Wallets */}
+          <div className="grid grid-cols-3 gap-2 text-center">
+            <div className="rounded-xl bg-[#0D211B]/80 border border-emerald-400/30 px-2 py-1.5">
+              <span className="block text-[10px] text-emerald-200/80">Min Deposit</span>
+              <span className="font-mono font-bold text-xs text-[#FDE68A] tabular-nums">
+                Rs. {db.settings.minDeposit.toLocaleString()}
+              </span>
+            </div>
+            <div className="rounded-xl bg-[#0D211B]/80 border border-emerald-400/30 px-2 py-1.5">
+              <span className="block text-[10px] text-emerald-200/80">Min Withdraw</span>
+              <span className="font-mono font-bold text-xs text-white tabular-nums">
+                Rs. {db.settings.minWithdrawal.toLocaleString()}
+              </span>
+            </div>
+            <div className="rounded-xl bg-[#0D211B]/80 border border-[#FDE68A]/35 px-2 py-1.5">
+              <span className="block text-[10px] text-purple-200/80">Free Reward</span>
+              <span className="font-mono font-bold text-xs text-emerald-300 tabular-nums">
+                Rs. {db.settings.whatsappRewardAmount}
+              </span>
             </div>
           </div>
 
-          {/* Right Panel: Sign In FIRST, Sign Up BESIDE IT */}
-          <div className="lg:col-span-7 p-6 sm:p-10 flex flex-col justify-center relative">
-            {/* 2-Tab Switch: Sign In first, Sign Up beside it */}
-            <div className="grid grid-cols-2 gap-1.5 p-1.5 bg-[#1B0738]/80 rounded-2xl mb-6 border border-[#FDE68A]/30">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => {
-                  setMode('login');
-                  setError('');
-                }}
-                className={`py-2.5 px-4 text-xs sm:text-sm font-bold rounded-xl transition-all whitespace-nowrap cursor-pointer ${
-                  mode === 'login'
-                    ? 'royal-btn-gold shadow-md'
-                    : 'text-purple-200 hover:text-white hover:bg-white/5'
-                }`}
-              >
-                Sign In
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => {
-                  setMode('register');
-                  setError('');
-                }}
-                className={`py-2.5 px-4 text-xs sm:text-sm font-bold rounded-xl transition-all whitespace-nowrap cursor-pointer ${
-                  mode === 'register'
-                    ? 'royal-btn-glow shadow-md'
-                    : 'text-purple-200 hover:text-white hover:bg-white/5'
-                }`}
-              >
-                Sign Up
-              </button>
+          {/* Pakistani Payment Wallets (Dynamic from Admin Payment Methods) + Compact Action Buttons */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-1">
+            <div className="flex items-center gap-2 flex-wrap min-w-0">
+              {(db.paymentMethods.length > 0
+                ? db.paymentMethods
+                : [
+                    { id: 'def-ep', name: 'Easypaisa', logoUrl: '' },
+                    { id: 'def-jc', name: 'JazzCash', logoUrl: '' },
+                    { id: 'def-sp', name: 'SadaPay', logoUrl: '' },
+                    { id: 'def-np', name: 'NayaPay', logoUrl: '' },
+                    { id: 'def-bk', name: 'Bank Transfer', logoUrl: '' },
+                  ]
+              ).map((gateway) => (
+                <div
+                  key={gateway.id}
+                  className="inline-flex items-center gap-1.5 min-w-0"
+                  title={gateway.name}
+                >
+                  <PaymentMethodBrandIcon
+                    methodName={gateway.name}
+                    logoUrl={gateway.logoUrl}
+                    className="w-7 h-7 rounded-lg shrink-0"
+                    showBadgeBorder
+                  />
+                  <span className="text-[11px] font-medium text-emerald-100/90 truncate max-w-[78px]">
+                    {gateway.name}
+                  </span>
+                </div>
+              ))}
             </div>
 
-            {error && (
-              <motion.div
-                initial={{ opacity: 0, y: -6 }}
-                animate={{ opacity: 1, y: 0 }}
-                className="mb-4 px-4 py-3 rounded-xl bg-red-500/20 border border-red-400/60 text-red-100 text-xs sm:text-sm font-medium"
+            <div className="grid grid-cols-3 gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => scrollToAuthSection('login')}
+                className="min-h-[40px] px-3 rounded-xl royal-sheen-btn royal-btn-gold font-extrabold text-xs flex items-center justify-center cursor-pointer whitespace-nowrap"
               >
-                {error}
-              </motion.div>
-            )}
+                Go to Sign In
+              </button>
 
-            <AnimatePresence mode="wait">
-              {mode === 'login' ? (
-                <motion.form
-                  key="login"
-                  initial={{ opacity: 0, x: -10 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  exit={{ opacity: 0, x: 10 }}
-                  transition={{ duration: 0.2 }}
-                  onSubmit={handleLogin}
-                  className="space-y-4"
-                >
-                  <div>
-                    <h3 className="font-display text-xl sm:text-2xl font-bold text-[#FDE68A]">
-                      Sign In to Your Account
-                    </h3>
-                    <p className="text-xs sm:text-sm text-purple-200/80 mt-1">
-                      Enter your registered phone number and password.
-                    </p>
-                  </div>
+              <button
+                type="button"
+                onClick={() => scrollToAuthSection('register')}
+                className="min-h-[40px] px-3 rounded-xl bg-gradient-to-r from-[#01411C] to-[#059669] hover:from-[#046A38] hover:to-[#10B981] border border-[#FDE68A]/70 text-white font-extrabold text-xs flex items-center justify-center cursor-pointer whitespace-nowrap transition-colors"
+              >
+                Go to Sign Up
+              </button>
 
-                  <div>
-                    <label className="block text-xs font-semibold text-[#FDE68A] mb-1.5">
-                      Phone Number
-                    </label>
+              <button
+                type="button"
+                onClick={() => scrollToAuthSection(mode)}
+                aria-label="Go Down to Login and Register"
+                className="min-h-[40px] px-2.5 rounded-xl bg-[#270A54]/90 hover:bg-[#3A117A] border border-[#FDE68A]/45 text-[#FDE68A] font-bold text-xs flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
+              >
+                <span>Go Down</span>
+                <RoyalSvg kind="chevron" className="w-3.5 h-3.5 rotate-90 shrink-0" />
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* =====================================================================
+       * 2. Compact Login & Register Card (Below Intro)
+       * ===================================================================== */}
+      <section
+        id="auth-form-section"
+        ref={authSectionRef}
+        aria-label="Login and Register"
+        className={`w-full max-w-xl neon-border-wrap shadow-2xl shadow-[#160530]/85 relative z-10 scroll-mt-4 ${
+          screenPrefs.neonBorders ? '' : 'neon-border-static'
+        }`}
+      >
+        <div className="neon-border-inner p-4 sm:p-6 relative bg-gradient-to-b from-[#23084A] to-[#16042E]">
+          {/* Pakistani Header Strip + Tabs */}
+          <div className="flex items-center justify-between gap-2 mb-3.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <PakistanFlagIcon className="w-5 h-3.5 shrink-0" />
+              <span className="font-display font-bold text-sm text-[#FDE68A] truncate">
+                Malika Pakistan Portal
+              </span>
+            </div>
+            <span className="text-[11px] text-emerald-200/90 tabular-nums shrink-0">
+              PKR Verified
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1.5 p-1 bg-[#120328]/90 rounded-xl mb-4 border border-[#FDE68A]/30">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setMode('login');
+                setError('');
+              }}
+              className={`min-h-[40px] py-1.5 px-4 text-xs sm:text-sm font-bold rounded-lg transition-all whitespace-nowrap cursor-pointer ${
+                mode === 'login'
+                  ? 'royal-btn-gold shadow-sm'
+                  : 'text-purple-200 hover:text-white hover:bg-white/5'
+              }`}
+            >
+              Login
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setMode('register');
+                setError('');
+              }}
+              className={`min-h-[40px] py-1.5 px-4 text-xs sm:text-sm font-bold rounded-lg transition-all whitespace-nowrap cursor-pointer ${
+                mode === 'register'
+                  ? 'bg-gradient-to-r from-[#01411C] to-[#059669] text-white border border-[#FDE68A]/65 shadow-sm'
+                  : 'text-purple-200 hover:text-white hover:bg-white/5'
+              }`}
+            >
+              Register
+            </button>
+          </div>
+
+          {error && (
+            <div className="mb-3 px-3.5 py-2.5 rounded-xl bg-red-500/20 border border-red-400/60 text-red-100 text-xs font-medium">
+              {error}
+            </div>
+          )}
+
+          <AnimatePresence mode="wait">
+            {mode === 'login' ? (
+              <motion.form
+                key="login"
+                initial={{ opacity: 0, x: -8 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: 8 }}
+                transition={{ duration: 0.16 }}
+                onSubmit={handleLogin}
+                className="space-y-3"
+              >
+                <div>
+                  <label className="block text-xs font-semibold text-[#FDE68A] mb-1">
+                    Mobile Number
+                  </label>
+                  <input
+                    ref={loginPhoneRef}
+                    type="tel"
+                    required
+                    disabled={busy}
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="03001234567"
+                    className="w-full h-11 px-3.5 rounded-xl royal-gaming-input text-sm tabular-nums"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-[#FDE68A] mb-1">
+                    Password
+                  </label>
+                  <div className="relative">
                     <input
-                      type="tel"
+                      type={showPassword ? 'text' : 'password'}
                       required
                       disabled={busy}
-                      value={phone}
-                      onChange={(e) => setPhone(e.target.value)}
-                      placeholder="03001234567"
-                      className="w-full h-12 px-4 rounded-xl royal-gaming-input text-sm tabular-nums"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Enter your password"
+                      className="w-full h-11 pl-3.5 pr-11 rounded-xl royal-gaming-input text-sm"
                     />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      className="absolute right-1 top-1/2 -translate-y-1/2 w-9 h-9 rounded-lg text-purple-200 hover:text-[#FDE68A] flex items-center justify-center cursor-pointer"
+                    >
+                      <RoyalSvg kind={showPassword ? 'eyeOff' : 'eye'} className="w-4 h-4" />
+                    </button>
                   </div>
+                </div>
 
-                  <div>
-                    <label className="block text-xs font-semibold text-[#FDE68A] mb-1.5">
-                      Password
-                    </label>
-                    <div className="relative">
-                      <input
-                        type={showPassword ? 'text' : 'password'}
-                        required
-                        disabled={busy}
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        placeholder="Enter your password"
-                        className="w-full h-12 pl-4 pr-12 rounded-xl royal-gaming-input text-sm"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowPassword((prev) => !prev)}
-                        aria-label={showPassword ? 'Hide password' : 'Show password'}
-                        className="absolute right-1.5 top-1/2 -translate-y-1/2 w-10 h-10 rounded-lg text-purple-200 hover:text-[#FDE68A] flex items-center justify-center cursor-pointer transition-colors"
-                      >
-                        <RoyalSvg kind={showPassword ? 'eyeOff' : 'eye'} className="w-5 h-5" />
-                      </button>
-                    </div>
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={busy}
-                    className="w-full h-12 rounded-xl royal-btn-gold font-bold text-sm cursor-pointer disabled:opacity-70 flex items-center justify-center gap-2.5 mt-2"
-                  >
-                    {busy ? (
-                      <>
-                        <span className="w-4 h-4 rounded-full border-2 border-[#240845]/30 border-t-[#240845] animate-spin" />
-                        <span>{authStageText || 'Signing In...'}</span>
-                      </>
-                    ) : (
-                      <span>Sign In &amp; Go to Dashboard</span>
-                    )}
-                  </button>
-                </motion.form>
-              ) : (
-                <motion.form
-                  key="register"
-                  initial={{ opacity: 0, x: 10 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  exit={{ opacity: 0, x: -10 }}
-                  transition={{ duration: 0.2 }}
-                  onSubmit={handleRegister}
-                  className="space-y-4"
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="w-full h-11 rounded-xl royal-sheen-btn royal-btn-gold font-extrabold text-sm cursor-pointer disabled:opacity-70 flex items-center justify-center gap-2 mt-1"
                 >
+                  {busy ? (
+                    <>
+                      <span className="w-4 h-4 rounded-full border-2 border-[#240845]/30 border-t-[#240845] animate-spin" />
+                      <span>{authStageText || 'Logging in...'}</span>
+                    </>
+                  ) : (
+                    <span>Login</span>
+                  )}
+                </button>
+              </motion.form>
+            ) : (
+              <motion.form
+                key="register"
+                initial={{ opacity: 0, x: 8 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: -8 }}
+                transition={{ duration: 0.16 }}
+                onSubmit={handleRegister}
+                className="space-y-3"
+              >
+                <div className="grid sm:grid-cols-2 gap-3">
                   <div>
-                    <h3 className="font-display text-xl sm:text-2xl font-bold text-[#FDE68A]">
-                      Create New Account
-                    </h3>
-                    <p className="text-xs sm:text-sm text-purple-200/80 mt-1">
-                      Register securely and launch your Malika Project dashboard.
-                    </p>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-[#FDE68A] mb-1.5">
-                      First Name
+                    <label className="block text-xs font-semibold text-[#FDE68A] mb-1">
+                      First / Full Name
                     </label>
                     <input
+                      ref={registerNameRef}
                       type="text"
                       required
                       disabled={busy}
                       value={firstName}
                       onChange={(e) => setFirstName(e.target.value)}
-                      placeholder="Enter your first name"
-                      className="w-full h-12 px-4 rounded-xl royal-gaming-input text-sm"
+                      placeholder="Enter your name"
+                      className="w-full h-11 px-3.5 rounded-xl royal-gaming-input text-sm"
                     />
                   </div>
 
                   <div>
-                    <label className="block text-xs font-semibold text-[#FDE68A] mb-1.5">
-                      Phone Number
+                    <label className="block text-xs font-semibold text-[#FDE68A] mb-1">
+                      Mobile Number
                     </label>
                     <input
                       type="tel"
@@ -381,12 +481,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       value={phone}
                       onChange={(e) => setPhone(e.target.value)}
                       placeholder="03001234567"
-                      className="w-full h-12 px-4 rounded-xl royal-gaming-input text-sm tabular-nums"
+                      className="w-full h-11 px-3.5 rounded-xl royal-gaming-input text-sm tabular-nums"
                     />
                   </div>
+                </div>
 
+                <div className="grid sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-xs font-semibold text-[#FDE68A] mb-1.5">
+                    <label className="block text-xs font-semibold text-[#FDE68A] mb-1">
                       Password
                     </label>
                     <div className="relative">
@@ -396,80 +498,89 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                         disabled={busy}
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
-                        placeholder="Minimum 6 characters"
-                        className="w-full h-12 pl-4 pr-12 rounded-xl royal-gaming-input text-sm"
+                        placeholder="Min 6 characters"
+                        className="w-full h-11 pl-3.5 pr-11 rounded-xl royal-gaming-input text-sm"
                       />
                       <button
                         type="button"
                         onClick={() => setShowPassword((prev) => !prev)}
                         aria-label={showPassword ? 'Hide password' : 'Show password'}
-                        className="absolute right-1.5 top-1/2 -translate-y-1/2 w-10 h-10 rounded-lg text-purple-200 hover:text-[#FDE68A] flex items-center justify-center cursor-pointer transition-colors"
+                        className="absolute right-1 top-1/2 -translate-y-1/2 w-9 h-9 rounded-lg text-purple-200 hover:text-[#FDE68A] flex items-center justify-center cursor-pointer"
                       >
-                        <RoyalSvg kind={showPassword ? 'eyeOff' : 'eye'} className="w-5 h-5" />
+                        <RoyalSvg kind={showPassword ? 'eyeOff' : 'eye'} className="w-4 h-4" />
                       </button>
                     </div>
                   </div>
 
                   <div>
-                    <label className="block text-xs font-semibold text-purple-200/80 mb-1.5">
-                      Referral Code (Optional)
-                    </label>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <label className="block text-xs font-semibold text-emerald-200 truncate">
+                        Invite Code (Optional)
+                      </label>
+                      {referralCode.trim() !== '' && (
+                        <span className="text-[10px] font-mono font-bold text-emerald-300 shrink-0">
+                          Linked
+                        </span>
+                      )}
+                    </div>
                     <input
                       type="text"
                       disabled={busy}
                       value={referralCode}
-                      onChange={(e) => setReferralCode(e.target.value.toUpperCase())}
-                      placeholder="Invite code if you have one"
-                      className="w-full h-11 px-4 rounded-xl royal-gaming-input text-xs font-mono uppercase"
+                      onChange={(e) =>
+                        setReferralCode(e.target.value.replace(/\s+/g, '').toUpperCase())
+                      }
+                      placeholder="Referral code"
+                      className="w-full h-11 px-3.5 rounded-xl royal-gaming-input text-xs font-mono uppercase"
                     />
                   </div>
+                </div>
 
-                  <button
-                    type="submit"
-                    disabled={busy}
-                    className="w-full h-12 rounded-xl royal-btn-glow font-bold text-sm cursor-pointer disabled:opacity-70 flex items-center justify-center gap-2.5 mt-1"
-                  >
-                    {busy ? (
-                      <>
-                        <span className="w-4 h-4 rounded-full border-2 border-white/30 border-t-white animate-spin" />
-                        <span>{authStageText || 'Creating Account...'}</span>
-                      </>
-                    ) : (
-                      <span>Create Account &amp; Go to Dashboard</span>
-                    )}
-                  </button>
-                </motion.form>
-              )}
-            </AnimatePresence>
-
-            {/* Full-Card Loading Overlay during Supabase Auth */}
-            <AnimatePresence>
-              {busy && (
-                <motion.div
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  className="absolute inset-0 bg-[#1B0738]/75 backdrop-blur-md flex flex-col items-center justify-center p-6 text-center z-20"
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="w-full h-11 rounded-xl bg-gradient-to-r from-[#01411C] via-[#046A38] to-[#059669] hover:from-[#046A38] hover:to-[#10B981] border border-[#FDE68A]/75 text-white font-extrabold text-sm cursor-pointer disabled:opacity-70 flex items-center justify-center gap-2 mt-1 shadow-md transition-colors"
                 >
-                  <div className="relative w-16 h-16 mb-4">
-                    <div className="absolute inset-0 rounded-full border-4 border-[#FDE68A]/20" />
-                    <div className="absolute inset-0 rounded-full border-4 border-transparent border-t-[#FDE68A] border-r-[#A855F7] animate-spin" />
-                    <div className="absolute inset-2 rounded-full overflow-hidden">
-                      <MalikaLogoImage className="w-full h-full" />
-                    </div>
+                  {busy ? (
+                    <>
+                      <span className="w-4 h-4 rounded-full border-2 border-white/30 border-t-white animate-spin" />
+                      <span>{authStageText || 'Registering...'}</span>
+                    </>
+                  ) : (
+                    <>
+                      <PakistanFlagIcon className="w-4 h-3" />
+                      <span>Register</span>
+                    </>
+                  )}
+                </button>
+              </motion.form>
+            )}
+          </AnimatePresence>
+
+          {/* Compact Loading Overlay */}
+          <AnimatePresence>
+            {busy && (
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                className="absolute inset-0 bg-[#1B0738]/85 flex flex-col items-center justify-center p-5 text-center z-20"
+              >
+                <div className="relative w-14 h-14 mb-3">
+                  <div className="absolute inset-0 rounded-full border-4 border-[#FDE68A]/20" />
+                  <div className="absolute inset-0 rounded-full border-4 border-transparent border-t-[#FDE68A] border-r-emerald-400 animate-spin" />
+                  <div className="absolute inset-2 rounded-full overflow-hidden">
+                    <MalikaLogoImage className="w-full h-full" />
                   </div>
-                  <p className="font-display text-base font-bold text-[#FDE68A]">
-                    {authStageText || 'Connecting to Malika Cloud...'}
-                  </p>
-                  <p className="text-xs text-purple-200 mt-1">
-                    Please wait while your credentials sync securely.
-                  </p>
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </div>
+                </div>
+                <p className="font-display text-sm font-bold text-[#FDE68A]">
+                  {authStageText || 'Connecting...'}
+                </p>
+              </motion.div>
+            )}
+          </AnimatePresence>
         </div>
-      </motion.div>
+      </section>
     </div>
   );
 };

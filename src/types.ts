@@ -201,6 +201,7 @@ export interface PlatformSettings {
   teamLeader24hTarget: number;
   discountEnabled: boolean;
   discountPercent: number;
+  planListPosterUrl?: string;
   withdrawalRules: string[];
 }
 
