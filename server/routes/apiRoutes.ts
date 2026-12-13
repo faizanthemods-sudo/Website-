@@ -11,7 +11,6 @@ import {
   resolveReferral,
 } from '../controllers/authController';
 import {
-  confirmHumanChat,
   createDeposit,
   createPlan,
   createPromo,
@@ -38,7 +37,6 @@ import {
   reviewDeposit,
   reviewWithdrawal,
   sendChatMessage,
-  toggleThreadAi,
   updateAdminSettings,
   updateAdminUser,
   updatePlan,
@@ -84,8 +82,6 @@ router.post(
 router.post('/chat/send', requireAuth, sendChatMessage);
 router.get('/chat/messages', requireAuth, getChatMessages);
 router.post('/chat/read', requireAuth, markChatThreadRead);
-router.post('/chat/confirm-human', requireAuth, confirmHumanChat);
-router.patch('/chat/threads/:threadUserId/ai-toggle', requireAuth, requireAdmin, toggleThreadAi);
 
 // Investment Plans
 router.get('/plans', listPlans);

@@ -11,7 +11,6 @@ export interface User {
   isTeamLeader: boolean;
   isAccountBlocked?: boolean;
   isChatBlocked?: boolean;
-  isAiChatActive?: boolean;
   referralCode: string;
   referredByCode: string | null;
   joinedViaLink: boolean;
@@ -178,7 +177,7 @@ export interface ChatMessage {
   id: string;
   threadUserId: string;
   threadUserName: string;
-  senderRole: 'user' | 'admin' | 'ai';
+  senderRole: 'user' | 'admin';
   senderName: string;
   text: string;
   imageUrl?: string;
