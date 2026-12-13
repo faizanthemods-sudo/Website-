@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { uploadImageToImgBB } from '../lib/imgbb';
 import { generateId } from '../lib/store';
-import { deleteProofFromSupabase } from '../lib/supabase';
+import { deleteProofFromApi } from '../lib/api';
 import type { AppDatabase, ScreenPreferences, User, WithdrawalProof } from '../types';
 import {
   NavPngIcon,
@@ -47,7 +47,7 @@ export const ProofUploadModal: React.FC<ProofUploadModalProps> = ({
     setError('');
     setUploading(true);
     try {
-      const { url } = await uploadImageToImgBB(file, db.settings.imgbbApiKey);
+      const { url } = await uploadImageToImgBB(file, 'proof');
       setScreenshotUrl(url);
       showToast({
         type: 'success',
@@ -259,7 +259,7 @@ export const ProofsPage: React.FC<ProofsPageProps> = ({
     const target = confirmDeleteProof;
     setDeletingId(target.id);
 
-    const deleteRes = await deleteProofFromSupabase(target.id);
+    const deleteRes = await deleteProofFromApi(target.id);
     if (!deleteRes.ok) {
       setDeletingId(null);
       showToast({

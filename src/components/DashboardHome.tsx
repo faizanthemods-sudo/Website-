@@ -165,7 +165,7 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
 
     setUploadingTask(true);
     try {
-      const { url } = await uploadImageToImgBB(file, db.settings.imgbbApiKey);
+      const { url } = await uploadImageToImgBB(file, 'whatsapp_task');
       const submissionId = generateId();
       const nextUsers = db.users.map((u) =>
         u.id === currentUser.id

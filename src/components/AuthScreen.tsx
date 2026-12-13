@@ -1,13 +1,7 @@
 import { AnimatePresence, motion } from 'motion/react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  generateId,
-  generateReferralCode,
-  getDefaultSettings,
-  hashPassword,
-  normalizePhone,
-} from '../lib/store';
-import { loginUserInSupabase, registerUserInSupabase } from '../lib/supabase';
+import { bootstrapAdminApi, loginUserApi, registerUserApi } from '../lib/api';
+import { getDefaultSettings, normalizePhone } from '../lib/store';
 import type { AppDatabase, ScreenPreferences, User } from '../types';
 import { AnimatedRoyalBackdrop } from './AnimatedRoyalBackdrop';
 import {
@@ -19,16 +13,18 @@ import {
 
 interface AuthScreenProps {
   db: AppDatabase;
+  hasAdmin?: boolean;
   screenPrefs: ScreenPreferences;
   onAuthComplete: (user: User, freshDb: AppDatabase) => void;
 }
 
 export const AuthScreen: React.FC<AuthScreenProps> = ({
   db,
+  hasAdmin = true,
   screenPrefs,
   onAuthComplete,
 }) => {
-  const [mode, setMode] = useState<'login' | 'register'>(() => {
+  const [mode, setMode] = useState<'login' | 'register' | 'bootstrap_admin'>(() => {
     if (typeof window === 'undefined') return 'login';
     const params = new URLSearchParams(window.location.search);
     const modeParam = (params.get('mode') || '').toLowerCase();
@@ -55,7 +51,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const registerNameRef = useRef<HTMLInputElement | null>(null);
 
   const scrollToAuthSection = useCallback(
-    (targetMode?: 'login' | 'register') => {
+    (targetMode?: 'login' | 'register' | 'bootstrap_admin') => {
       const nextMode = targetMode ?? mode;
       if (targetMode) {
         setMode(targetMode);
@@ -115,10 +111,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     setBusy(true);
     setAuthStageText('Verifying account...');
     try {
-      const passwordHash = await hashPassword(password);
-      const { user, db: freshDb } = await loginUserInSupabase({
+      const { user, db: freshDb } = await loginUserApi({
         phone: cleanPhone,
-        passwordHash,
+        password,
         defaultSettings: db.settings || getDefaultSettings(),
       });
       setAuthStageText('Opening Dashboard...');
@@ -154,24 +149,59 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     setBusy(true);
     setAuthStageText('Creating account...');
     try {
-      const passwordHash = await hashPassword(password);
       const urlHasRef = Boolean(new URLSearchParams(window.location.search).get('ref'));
-      const { user, db: freshDb } = await registerUserInSupabase({
-        id: generateId(),
+      const { user, db: freshDb } = await registerUserApi({
         name: cleanName,
         phone: cleanPhone,
-        passwordHash,
-        referralCode: generateReferralCode(cleanName),
+        password,
         enteredReferralCode: referralCode.trim().replace(/\s+/g, '').toUpperCase(),
         urlHasRef,
         defaultSettings: db.settings || getDefaultSettings(),
-        transactionId: generateId(),
       });
       setAuthStageText('Opening Dashboard...');
       await new Promise((r) => window.setTimeout(r, 250));
       onAuthComplete(user, freshDb);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Registration failed. Please try again.');
+    } finally {
+      setBusy(false);
+      setAuthStageText('');
+    }
+  };
+
+  const handleBootstrapAdmin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    const cleanName = firstName.trim();
+    const cleanPhone = normalizePhone(phone);
+
+    if (cleanName.length < 2) {
+      setError('Please enter your admin name.');
+      return;
+    }
+    if (cleanPhone.length < 8) {
+      setError('Please enter a valid mobile number.');
+      return;
+    }
+    if (password.length < 6) {
+      setError('Password must be at least 6 characters.');
+      return;
+    }
+
+    setBusy(true);
+    setAuthStageText('Creating primary admin account...');
+    try {
+      const { user, db: freshDb } = await bootstrapAdminApi({
+        name: cleanName,
+        phone: cleanPhone,
+        password,
+        defaultSettings: db.settings || getDefaultSettings(),
+      });
+      setAuthStageText('Opening Dashboard...');
+      await new Promise((r) => window.setTimeout(r, 250));
+      onAuthComplete(user, freshDb);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Admin setup failed.');
     } finally {
       setBusy(false);
       setAuthStageText('');
@@ -370,6 +400,24 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             </button>
           </div>
 
+          {!hasAdmin && (
+            <div className="mb-3 px-3.5 py-2.5 rounded-xl bg-amber-500/15 border border-amber-400/50 flex items-center justify-between gap-2">
+              <span className="text-[11px] text-[#FDE68A] font-semibold">
+                First-run setup: No Admin account exists yet.
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setMode((prev) => (prev === 'bootstrap_admin' ? 'login' : 'bootstrap_admin'));
+                  setError('');
+                }}
+                className="px-2.5 py-1 rounded-lg royal-btn-gold text-[11px] font-bold shrink-0 cursor-pointer"
+              >
+                {mode === 'bootstrap_admin' ? 'Back' : 'Claim Admin'}
+              </button>
+            </div>
+          )}
+
           {error && (
             <div className="mb-3 px-3.5 py-2.5 rounded-xl bg-red-500/20 border border-red-400/60 text-red-100 text-xs font-medium">
               {error}
@@ -441,6 +489,68 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   ) : (
                     <span>Login</span>
                   )}
+                </button>
+              </motion.form>
+            ) : mode === 'bootstrap_admin' ? (
+              <motion.form
+                key="bootstrap_admin"
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -8 }}
+                transition={{ duration: 0.16 }}
+                onSubmit={handleBootstrapAdmin}
+                className="space-y-3"
+              >
+                <div className="grid sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#FDE68A] mb-1">
+                      Admin Name
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      disabled={busy}
+                      value={firstName}
+                      onChange={(e) => setFirstName(e.target.value)}
+                      placeholder="Primary Admin"
+                      className="w-full h-11 px-3.5 rounded-xl royal-gaming-input text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#FDE68A] mb-1">
+                      Admin Mobile Number
+                    </label>
+                    <input
+                      type="tel"
+                      required
+                      disabled={busy}
+                      value={phone}
+                      onChange={(e) => setPhone(e.target.value)}
+                      placeholder="03001234567"
+                      className="w-full h-11 px-3.5 rounded-xl royal-gaming-input text-sm tabular-nums"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#FDE68A] mb-1">
+                    Admin Password
+                  </label>
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    disabled={busy}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Min 6 characters"
+                    className="w-full h-11 px-3.5 rounded-xl royal-gaming-input text-sm"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="w-full h-11 rounded-xl royal-sheen-btn royal-btn-gold font-extrabold text-sm cursor-pointer disabled:opacity-70 flex items-center justify-center gap-2 mt-1"
+                >
+                  <span>Initialize Admin Account</span>
                 </button>
               </motion.form>
             ) : (

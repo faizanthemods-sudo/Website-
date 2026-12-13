@@ -184,7 +184,7 @@ export interface ChatMessage {
 
 export interface PlatformSettings {
   platformName: string;
-  imgbbApiKey: string;
+  imgbbConfigured?: boolean;
   whatsappChannelUrl: string;
   whatsappRewardAmount: number;
   registrationBonus: number;

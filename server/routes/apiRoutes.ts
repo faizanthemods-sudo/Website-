@@ -1,0 +1,117 @@
+import { Router } from 'express';
+import {
+  bootstrapAdmin,
+  getAdminBootstrapStatus,
+  getCurrentUser,
+  loginUser,
+  logoutUser,
+  registerUser,
+  resolveReferral,
+} from '../controllers/authController';
+import {
+  createDeposit,
+  createPlan,
+  createPromo,
+  deletePaymentMethod,
+  deletePlan,
+  deletePromo,
+  deleteProof,
+  getAdminSettings,
+  getAppState,
+  getChatMessages,
+  getHealth,
+  getPublicBootstrap,
+  listAdminUsers,
+  listDeposits,
+  listPaymentMethods,
+  listPlans,
+  listPromos,
+  listProofs,
+  listWithdrawals,
+  postAppState,
+  redeemPromoCode,
+  reviewDeposit,
+  reviewWithdrawal,
+  sendChatMessage,
+  updateAdminSettings,
+  updateAdminUser,
+  updatePlan,
+  upsertPaymentMethod,
+} from '../controllers/appController';
+import {
+  handleUploadMulterError,
+  uploadImageToImgbbServer,
+  uploadMiddleware,
+} from '../controllers/uploadController';
+import { requireAdmin, requireAuth } from '../middleware/auth';
+
+const router = Router();
+
+// Health & Public Bootstrap
+router.get('/health', getHealth);
+router.get('/public/bootstrap', getPublicBootstrap);
+
+// Authentication Routes
+router.get('/auth/admin-bootstrap-status', getAdminBootstrapStatus);
+router.post('/auth/bootstrap-admin', bootstrapAdmin);
+router.post('/auth/resolve-referral', resolveReferral);
+router.post('/auth/register', registerUser);
+router.post('/auth/login', loginUser);
+router.get('/auth/me', requireAuth, getCurrentUser);
+router.post('/auth/logout', logoutUser);
+
+// Synchronized Scoped State
+router.get('/state', requireAuth, getAppState);
+router.post('/state', requireAuth, postAppState);
+
+// Server-Side ImgBB Upload Endpoint (never exposes IMGBB_API_KEY to browser)
+router.post(
+  '/upload',
+  requireAuth,
+  uploadMiddleware.single('image'),
+  handleUploadMulterError,
+  uploadImageToImgbbServer
+);
+
+// Support Live Chat
+router.post('/chat/send', requireAuth, sendChatMessage);
+router.get('/chat/messages', requireAuth, getChatMessages);
+
+// Investment Plans
+router.get('/plans', listPlans);
+router.post('/plans', requireAuth, requireAdmin, createPlan);
+router.put('/plans/:id', requireAuth, requireAdmin, updatePlan);
+router.delete('/plans/:id', requireAuth, requireAdmin, deletePlan);
+
+// Payment Methods
+router.get('/payment-methods', requireAuth, listPaymentMethods);
+router.post('/payment-methods', requireAuth, requireAdmin, upsertPaymentMethod);
+router.put('/payment-methods/:id', requireAuth, requireAdmin, upsertPaymentMethod);
+router.delete('/payment-methods/:id', requireAuth, requireAdmin, deletePaymentMethod);
+
+// Deposits
+router.get('/deposits', requireAuth, listDeposits);
+router.post('/deposits', requireAuth, createDeposit);
+router.patch('/deposits/:id/review', requireAuth, requireAdmin, reviewDeposit);
+
+// Withdrawals
+router.get('/withdrawals', requireAuth, listWithdrawals);
+router.patch('/withdrawals/:id/review', requireAuth, requireAdmin, reviewWithdrawal);
+
+// Withdrawal Proofs
+router.get('/proofs', requireAuth, listProofs);
+router.delete('/proofs/:id', requireAuth, requireAdmin, deleteProof);
+
+// Promo Codes
+router.post('/promos/redeem', requireAuth, redeemPromoCode);
+router.get('/promos', requireAuth, requireAdmin, listPromos);
+router.post('/promos', requireAuth, requireAdmin, createPromo);
+router.delete('/promos/:id', requireAuth, requireAdmin, deletePromo);
+
+// Admin User Management & Settings
+router.get('/admin/users', requireAuth, requireAdmin, listAdminUsers);
+router.patch('/admin/users/:id', requireAuth, requireAdmin, updateAdminUser);
+router.get('/admin/settings', requireAuth, requireAdmin, getAdminSettings);
+router.put('/admin/settings', requireAuth, requireAdmin, updateAdminSettings);
+
+export default router;

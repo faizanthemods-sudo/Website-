@@ -9,7 +9,7 @@ import {
   loadUserChatArchive,
   saveUserChatArchive,
 } from '../lib/store';
-import { fetchThreadChatMessages, sendChatMessageDirectly } from '../lib/supabase';
+import { fetchThreadChatMessages, sendChatMessageDirectly } from '../lib/api';
 import type { AppDatabase, AppTab, ChatMessage, ScreenPreferences, User } from '../types';
 import {
   MalikaLogoImage,
@@ -561,7 +561,7 @@ export const LiveChatPage: React.FC<LiveChatPageProps> = ({
     setUploadError('');
     setUploadingImg(true);
     try {
-      const { url } = await uploadImageToImgBB(file, db.settings.imgbbApiKey);
+      const { url } = await uploadImageToImgBB(file, 'chat');
       setSelectedPhotoPreview(url);
       await sendMessage({ imageUrl: url, text: text.trim() || 'Shared a screenshot' });
     } catch (err) {

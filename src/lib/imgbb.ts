@@ -1,3 +1,5 @@
+import { uploadImageViaServer } from './api';
+
 export function sanitizeUrl(url?: string | null): string {
   if (!url) return '';
   const trimmed = url.trim();
@@ -66,35 +68,14 @@ export interface ImageUploadResult {
 
 export async function uploadImageToImgBB(
   file: File,
-  imgbbApiKey: string
+  category = 'general'
 ): Promise<ImageUploadResult> {
-  const cleanKey = (imgbbApiKey || '').trim();
-
-  if (!cleanKey) {
-    const dataUrl = await compressImageToDataUrl(file, 780, 0.76);
-    return { url: dataUrl, viaImgBB: false };
+  const result = await uploadImageViaServer(file, category);
+  if (result.url && sanitizeUrl(result.url)) {
+    return { url: result.url, viaImgBB: true };
   }
 
-  try {
-    const formData = new FormData();
-    formData.append('image', file);
-
-    const response = await fetch(`https://api.imgbb.com/1/upload?key=${encodeURIComponent(cleanKey)}`, {
-      method: 'POST',
-      body: formData,
-    });
-
-    if (response.ok) {
-      const payload = await response.json();
-      const hostedUrl = payload?.data?.display_url || payload?.data?.url;
-      if (hostedUrl && sanitizeUrl(hostedUrl)) {
-        return { url: hostedUrl, viaImgBB: true };
-      }
-    }
-  } catch {
-    // Fall back to compressed local data URL if ImgBB fails or is unreachable
-  }
-
-  const fallbackDataUrl = await compressImageToDataUrl(file, 780, 0.75);
+  // Only reached when IMGBB_API_KEY is not configured in server .env during local UI preview
+  const fallbackDataUrl = await compressImageToDataUrl(file, 780, 0.76);
   return { url: fallbackDataUrl, viaImgBB: false };
 }

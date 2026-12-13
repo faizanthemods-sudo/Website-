@@ -16,12 +16,11 @@ import {
   saveAdminChatArchive,
 } from '../lib/store';
 import {
-  deleteProofFromSupabase,
+  deleteProofFromApi,
   fetchThreadChatMessages,
-  getSupabaseDiagnostics,
-  isSupabaseConfigured,
+  getBackendDiagnostics,
   sendChatMessageDirectly,
-} from '../lib/supabase';
+} from '../lib/api';
 import type {
   AppDatabase,
   ChatMessage,
@@ -62,14 +61,6 @@ type AdminSection =
   | 'chat'
   | 'settings';
 
-const SUPABASE_GRANT_SQL = `grant usage on schema public to anon, authenticated, service_role;
-grant all on all tables in schema public to anon, authenticated, service_role;
-grant all on all sequences in schema public to anon, authenticated, service_role;
-alter default privileges in schema public grant all on tables to anon, authenticated, service_role;
-alter table public.malika_app_state enable row level security;
-drop policy if exists "Allow app state read/write" on public.malika_app_state;
-create policy "Allow app state read/write" on public.malika_app_state for all to anon, authenticated, service_role using (true) with check (true);`;
-
 export const AdminPanel: React.FC<AdminPanelProps> = ({
   db,
   adminUser,
@@ -79,7 +70,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 }) => {
   const [section, setSection] = useState<AdminSection>('overview');
   const [notice, setNotice] = useState('');
-  const [copiedSql, setCopiedSql] = useState(false);
 
   const [settingsForm, setSettingsForm] = useState<PlatformSettings>(db.settings);
   const [rulesText, setRulesText] = useState(db.settings.withdrawalRules.join('\n'));
@@ -200,7 +190,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setPosterUrlInput(db.settings.planListPosterUrl || DEFAULT_PLAN_POSTER_URL);
   }, [db.settings]);
 
-  const diagnostics = getSupabaseDiagnostics();
+  const diagnostics = getBackendDiagnostics();
   const pendingDeposits = db.deposits.filter((d) => d.status === 'pending');
   const pendingWithdrawals = db.withdrawals.filter((w) => w.status === 'pending');
   const pendingWhatsapp = db.whatsappTasks.filter((t) => t.status === 'pending');
@@ -532,7 +522,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     if (!prf || deletingProofId) return;
     setDeletingProofId(proofId);
 
-    const res = await deleteProofFromSupabase(proofId);
+    const res = await deleteProofFromApi(proofId);
     if (!res.ok) {
       setDeletingProofId(null);
       showToast({
@@ -673,8 +663,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     if (!file) return;
     setUploadingLogo(true);
     try {
-      const { url } = await uploadImageToImgBB(file, db.settings.imgbbApiKey);
+      const { url } = await uploadImageToImgBB(file, 'payment_logo');
       setPmLogo(url);
+    } catch (err) {
+      showToast({
+        type: 'error',
+        title: 'Upload Failed',
+        message: err instanceof Error ? err.message : 'Unable to upload payment logo.',
+      });
     } finally {
       setUploadingLogo(false);
       e.target.value = '';
@@ -709,7 +705,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     if (!file) return;
     setUploadingMethodId(methodId);
     try {
-      const { url } = await uploadImageToImgBB(file, db.settings.imgbbApiKey);
+      const { url } = await uploadImageToImgBB(file, 'payment_logo');
       onUpdateDb({
         ...db,
         paymentMethods: db.paymentMethods.map((item) =>
@@ -717,6 +713,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         ),
       });
       flashNotice('Updated gateway logo image.');
+    } catch (err) {
+      showToast({
+        type: 'error',
+        title: 'Upload Failed',
+        message: err instanceof Error ? err.message : 'Unable to update gateway logo.',
+      });
     } finally {
       setUploadingMethodId(null);
       e.target.value = '';
@@ -776,8 +778,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     if (!file) return;
     setUploadingChatImg(true);
     try {
-      const { url } = await uploadImageToImgBB(file, db.settings.imgbbApiKey);
+      const { url } = await uploadImageToImgBB(file, 'chat');
       handleAdminSendMessage({ imageUrl: url, text: chatInput.trim() || 'Shared an image' });
+    } catch (err) {
+      showToast({
+        type: 'error',
+        title: 'Upload Failed',
+        message: err instanceof Error ? err.message : 'Unable to send chat image.',
+      });
     } finally {
       setUploadingChatImg(false);
       e.target.value = '';
@@ -951,7 +959,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     if (!file) return;
     setUploadingPoster(true);
     try {
-      const { url } = await uploadImageToImgBB(file, db.settings.imgbbApiKey);
+      const { url } = await uploadImageToImgBB(file, 'poster');
       setPosterUrlInput(url);
       onUpdateDb({
         ...db,
@@ -1109,33 +1117,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
         {/* Clean Full-Width Main Content Area */}
         <div className="flex-1 min-w-0 p-4 sm:p-6 space-y-5 w-full">
-          {/* Supabase Permission Warning Banner if 42501 detected */}
-          {diagnostics.permissionDenied && (
-            <div className="rounded-2xl bg-amber-500/15 border border-amber-400/60 p-4 space-y-2.5">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <h2 className="font-display font-bold text-sm text-[#FDE68A]">
-                    Supabase Table Permissions Required (Code 42501)
-                  </h2>
-                  <p className="text-xs text-purple-100 mt-0.5">
-                    Run this SQL once in Supabase SQL Editor if table reads/writes return permission denied:
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    navigator.clipboard?.writeText(SUPABASE_GRANT_SQL);
-                    setCopiedSql(true);
-                    window.setTimeout(() => setCopiedSql(false), 2000);
-                  }}
-                  className="px-3.5 py-2 rounded-xl royal-btn-gold text-xs font-bold shrink-0 cursor-pointer"
-                >
-                  {copiedSql ? 'Copied SQL' : 'Copy SQL Fix'}
-                </button>
-              </div>
-              <pre className="p-3 rounded-xl bg-[#160530]/90 border border-[#FDE68A]/35 text-[11px] font-mono text-purple-100 overflow-x-auto">
-                {SUPABASE_GRANT_SQL}
-              </pre>
+          {!diagnostics.connected && diagnostics.lastError && (
+            <div className="rounded-2xl bg-amber-500/15 border border-amber-400/60 p-4">
+              <h2 className="font-display font-bold text-sm text-[#FDE68A]">
+                MySQL Backend Connection Pending
+              </h2>
+              <p className="text-xs text-purple-100 mt-1">
+                {diagnostics.lastError}. Verify DB_HOST, DB_USER, DB_PASSWORD, and DB_NAME in your Hostinger Node.js environment variables.
+              </p>
             </div>
           )}
 
@@ -3163,29 +3152,37 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
               <h2 className="font-display font-bold text-lg text-[#FDE68A]">
-                Platform Rules, Media Key &amp; Commission Settings
+                Platform Rules, Media Hosting &amp; Commission Settings
               </h2>
               <p className="text-xs text-purple-200/85">
-                Supabase Endpoint: {isSupabaseConfigured ? 'https://caxiznokgxapssxcwomt.supabase.co' : 'Not Configured'}{' '}
-                · {diagnostics.connected ? 'Cloud Sync Active' : diagnostics.permissionDenied ? 'Needs GRANT SQL (see banner)' : 'Sync Ready'}
+                Database Engine: Hostinger MySQL (Express API){' '}
+                · {diagnostics.connected ? 'MySQL Sync Active' : 'Standby'}
               </p>
             </div>
           </div>
 
           <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            <div className="sm:col-span-2 lg:col-span-3">
-              <label className="block text-xs font-semibold text-[#FDE68A] mb-1">
-                Image Hosting API Key (Used for payment receipts, logos, proofs &amp; chat images)
-              </label>
-              <input
-                type="text"
-                value={settingsForm.imgbbApiKey}
-                onChange={(e) =>
-                  setSettingsForm({ ...settingsForm, imgbbApiKey: e.target.value })
-                }
-                placeholder="Paste your cloud image hosting API key"
-                className="w-full h-11 px-3.5 rounded-xl royal-gaming-input font-mono text-sm"
-              />
+            <div className="sm:col-span-2 lg:col-span-3 rounded-2xl bg-[#1E073E]/85 border border-[#FDE68A]/30 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-semibold text-[#FDE68A]">
+                  Server-Side ImgBB Media Hosting (<code className="font-mono">/api/upload</code>)
+                </p>
+                <p className="text-[11px] text-purple-200/85 mt-0.5">
+                  ImgBB API keys are kept strictly on the Express backend via{' '}
+                  <code className="font-mono text-[#FDE68A]">IMGBB_API_KEY</code> in <code className="font-mono">.env</code> and never exposed to browsers.
+                </p>
+              </div>
+              <span
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold shrink-0 ${
+                  settingsForm.imgbbConfigured || diagnostics.imgbbConfigured
+                    ? 'bg-emerald-500/20 border border-emerald-400/50 text-emerald-200'
+                    : 'bg-amber-500/20 border border-amber-400/50 text-amber-200'
+                }`}
+              >
+                {settingsForm.imgbbConfigured || diagnostics.imgbbConfigured
+                  ? 'IMGBB_API_KEY Configured'
+                  : 'Set IMGBB_API_KEY in .env'}
+              </span>
             </div>
 
             <div className="sm:col-span-2">

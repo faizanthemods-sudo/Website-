@@ -1,0 +1,435 @@
+import type {
+  AppDatabase,
+  ChatMessage,
+  InvestmentPlan,
+  PaymentMethod,
+  PlatformSettings,
+  User,
+} from '../types';
+
+function resolveApiBaseUrl(): string {
+  const configured = (import.meta.env.VITE_API_URL as string | undefined)?.trim();
+  if (!configured) return '/api';
+  const cleaned = configured.replace(/\/+$/, '');
+  return cleaned;
+}
+
+export const API_BASE_URL = resolveApiBaseUrl();
+
+// Auth token stored strictly in JavaScript runtime memory (never in localStorage/sessionStorage)
+let inMemoryAuthToken: string | null = null;
+
+export function setAuthToken(token: string | null): void {
+  inMemoryAuthToken = token && token.trim() ? token.trim() : null;
+}
+
+export function getAuthToken(): string | null {
+  return inMemoryAuthToken;
+}
+
+export interface BackendSyncDiagnostics {
+  connected: boolean;
+  permissionDenied: boolean;
+  imgbbConfigured: boolean;
+  lastError: string | null;
+}
+
+let lastDiagnostics: BackendSyncDiagnostics = {
+  connected: false,
+  permissionDenied: false,
+  imgbbConfigured: false,
+  lastError: null,
+};
+
+export function getBackendDiagnostics(): BackendSyncDiagnostics {
+  return lastDiagnostics;
+}
+
+async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers || {});
+  headers.set('X-Requested-With', 'XMLHttpRequest');
+  if (inMemoryAuthToken && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${inMemoryAuthToken}`);
+  }
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  return fetch(`${API_BASE_URL}${normalizedPath}`, {
+    ...init,
+    headers,
+    credentials: 'include',
+  });
+}
+
+export interface PublicBootstrapPayload {
+  plans: InvestmentPlan[];
+  paymentMethods: PaymentMethod[];
+  settings: PlatformSettings;
+  hasAdmin: boolean;
+}
+
+export async function fetchPublicBootstrap(): Promise<PublicBootstrapPayload | null> {
+  try {
+    const res = await apiFetch('/public/bootstrap');
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => ({}));
+      lastDiagnostics = {
+        ...lastDiagnostics,
+        connected: false,
+        lastError: errBody?.error ? String(errBody.error) : `HTTP ${res.status}`,
+      };
+      return null;
+    }
+    const json = (await res.json()) as PublicBootstrapPayload;
+    lastDiagnostics = {
+      connected: true,
+      permissionDenied: false,
+      imgbbConfigured: Boolean(json.settings?.imgbbConfigured),
+      lastError: null,
+    };
+    return json;
+  } catch (err) {
+    lastDiagnostics = {
+      ...lastDiagnostics,
+      connected: false,
+      lastError: err instanceof Error ? err.message : 'Unable to reach server',
+    };
+    return null;
+  }
+}
+
+export async function fetchCurrentSessionUser(): Promise<User | null> {
+  try {
+    const res = await apiFetch('/auth/me');
+    if (!res.ok) {
+      if (res.status === 401) {
+        setAuthToken(null);
+      }
+      return null;
+    }
+    const json = (await res.json()) as { token?: string; user?: User };
+    if (json.token) {
+      setAuthToken(json.token);
+    }
+    return json.user ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function logoutFromServer(): Promise<void> {
+  setAuthToken(null);
+  try {
+    await apiFetch('/auth/logout', { method: 'POST' });
+  } catch {
+    // Best-effort cookie clear
+  }
+}
+
+export async function resolveReferralApi(code: string): Promise<string | null> {
+  const cleanCode = code.trim().replace(/\s+/g, '').toUpperCase();
+  if (!cleanCode) return null;
+  const res = await apiFetch('/auth/resolve-referral', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code: cleanCode }),
+  });
+  const json = (await res.json().catch(() => ({}))) as {
+    referralCode?: string | null;
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(json.error || 'Referral code not found. Leave it blank if you do not have one.');
+  }
+  return json.referralCode ?? null;
+}
+
+export async function registerUserApi(params: {
+  name: string;
+  phone: string;
+  password: string;
+  enteredReferralCode: string;
+  urlHasRef: boolean;
+  defaultSettings: PlatformSettings;
+}): Promise<{ user: User; db: AppDatabase }> {
+  const res = await apiFetch('/auth/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: params.name.trim(),
+      phone: params.phone.trim(),
+      password: params.password,
+      enteredReferralCode: params.enteredReferralCode.trim().replace(/\s+/g, '').toUpperCase(),
+      urlHasRef: params.urlHasRef,
+    }),
+  });
+
+  const json = (await res.json().catch(() => ({}))) as {
+    token?: string;
+    user?: User;
+    error?: string;
+  };
+
+  if (!res.ok || !json.user) {
+    throw new Error(json.error || 'Registration failed. Please try again.');
+  }
+
+  if (json.token) {
+    setAuthToken(json.token);
+  }
+
+  const freshDb = await pullRemoteState(params.defaultSettings);
+  if (!freshDb) {
+    throw new Error('Account created, but failed to load dashboard data from MySQL.');
+  }
+
+  const savedUser = freshDb.users.find((u) => u.id === json.user!.id) || json.user;
+  return { user: savedUser, db: freshDb };
+}
+
+export async function loginUserApi(params: {
+  phone: string;
+  password: string;
+  defaultSettings: PlatformSettings;
+}): Promise<{ user: User; db: AppDatabase }> {
+  const res = await apiFetch('/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      phone: params.phone.trim(),
+      password: params.password,
+    }),
+  });
+
+  const json = (await res.json().catch(() => ({}))) as {
+    token?: string;
+    user?: User;
+    error?: string;
+  };
+
+  if (!res.ok || !json.user) {
+    throw new Error(json.error || 'Invalid phone number or password.');
+  }
+
+  if (json.token) {
+    setAuthToken(json.token);
+  }
+
+  const freshDb = await pullRemoteState(params.defaultSettings);
+  if (!freshDb) {
+    throw new Error('Authenticated, but could not load dashboard data from MySQL.');
+  }
+
+  const syncedUser = freshDb.users.find((u) => u.id === json.user!.id) || json.user;
+  return { user: syncedUser, db: freshDb };
+}
+
+export async function bootstrapAdminApi(params: {
+  name: string;
+  phone: string;
+  password: string;
+  defaultSettings: PlatformSettings;
+}): Promise<{ user: User; db: AppDatabase }> {
+  const res = await apiFetch('/auth/bootstrap-admin', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: params.name.trim(),
+      phone: params.phone.trim(),
+      password: params.password,
+    }),
+  });
+
+  const json = (await res.json().catch(() => ({}))) as {
+    token?: string;
+    user?: User;
+    error?: string;
+  };
+
+  if (!res.ok || !json.user) {
+    throw new Error(json.error || 'Failed to initialize admin account.');
+  }
+
+  if (json.token) {
+    setAuthToken(json.token);
+  }
+
+  const freshDb = await pullRemoteState(params.defaultSettings);
+  if (!freshDb) {
+    throw new Error('Admin created, but could not load dashboard data from MySQL.');
+  }
+
+  return { user: json.user, db: freshDb };
+}
+
+export async function pullRemoteState(defaultSettings: PlatformSettings): Promise<AppDatabase | null> {
+  try {
+    const res = await apiFetch('/state');
+    if (res.status === 401) {
+      setAuthToken(null);
+      return null;
+    }
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => ({}));
+      lastDiagnostics = {
+        ...lastDiagnostics,
+        connected: false,
+        permissionDenied: res.status === 403,
+        lastError: errBody?.error ? String(errBody.error) : `HTTP ${res.status}`,
+      };
+      return null;
+    }
+
+    const json = (await res.json()) as { db?: AppDatabase | null };
+    if (!json.db) return null;
+
+    lastDiagnostics = {
+      connected: true,
+      permissionDenied: false,
+      imgbbConfigured: Boolean(json.db.settings?.imgbbConfigured),
+      lastError: null,
+    };
+
+    return {
+      ...json.db,
+      promoCodes: Array.isArray(json.db.promoCodes) ? json.db.promoCodes : [],
+      settings: json.db.settings ?? defaultSettings,
+    };
+  } catch (err) {
+    lastDiagnostics = {
+      ...lastDiagnostics,
+      connected: false,
+      lastError: err instanceof Error ? err.message : 'Backend sync failed',
+    };
+    return null;
+  }
+}
+
+export async function pushRemoteState(
+  db: AppDatabase,
+  prevDb?: AppDatabase | null
+): Promise<boolean> {
+  try {
+    const res = await apiFetch('/state', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ db, prevDb }),
+    });
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => ({}));
+      lastDiagnostics = {
+        ...lastDiagnostics,
+        connected: false,
+        permissionDenied: res.status === 403,
+        lastError: errBody?.error ? String(errBody.error) : `HTTP ${res.status}`,
+      };
+      return false;
+    }
+    lastDiagnostics = {
+      ...lastDiagnostics,
+      connected: true,
+      permissionDenied: false,
+      lastError: null,
+    };
+    return true;
+  } catch (err) {
+    lastDiagnostics = {
+      ...lastDiagnostics,
+      connected: false,
+      lastError: err instanceof Error ? err.message : 'Failed to save state',
+    };
+    return false;
+  }
+}
+
+export async function deleteProofFromApi(
+  proofId: string
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await apiFetch(`/proofs/${encodeURIComponent(proofId)}`, {
+      method: 'DELETE',
+    });
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => ({}));
+      return { ok: false, error: errBody?.error || 'Failed to delete proof.' };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to delete proof.',
+    };
+  }
+}
+
+export async function sendChatMessageDirectly(
+  msg: ChatMessage
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await apiFetch('/chat/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: msg }),
+    });
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => ({}));
+      return { ok: false, error: errBody?.error || 'Failed to send chat message.' };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to send chat message.',
+    };
+  }
+}
+
+export async function fetchThreadChatMessages(threadUserId: string): Promise<ChatMessage[]> {
+  try {
+    const res = await apiFetch(
+      `/chat/messages?threadUserId=${encodeURIComponent(threadUserId)}`
+    );
+    if (!res.ok) return [];
+    const json = (await res.json()) as { messages?: ChatMessage[] };
+    return Array.isArray(json.messages) ? json.messages : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function uploadImageViaServer(
+  file: File,
+  category = 'general'
+): Promise<{ url: string; viaImgBB: boolean; notConfigured?: boolean }> {
+  const formData = new FormData();
+  formData.append('image', file);
+  formData.append('category', category);
+
+  const res = await apiFetch('/upload', {
+    method: 'POST',
+    body: formData,
+  });
+
+  if (res.status === 503) {
+    const errBody = await res.json().catch(() => ({}));
+    return {
+      url: '',
+      viaImgBB: false,
+      notConfigured: true,
+      ...(errBody ? {} : {}),
+    };
+  }
+
+  const json = (await res.json().catch(() => ({}))) as {
+    url?: string;
+    viaImgBB?: boolean;
+    error?: string;
+  };
+
+  if (!res.ok || !json.url) {
+    throw new Error(json.error || 'Image upload failed.');
+  }
+
+  return {
+    url: json.url,
+    viaImgBB: Boolean(json.viaImgBB),
+  };
+}

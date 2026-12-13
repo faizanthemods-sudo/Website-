@@ -293,7 +293,7 @@ export const WithdrawPage: React.FC<WithdrawPageProps> = ({
         setTaxScreenshotPreview(localPreview);
       }
 
-      const res = await uploadImageToImgBB(file, db.settings.imgbbApiKey);
+      const res = await uploadImageToImgBB(file, 'tax_receipt');
       const finalUrl = res.url || localPreview;
       setTaxScreenshotPreview(finalUrl);
       setTaxScreenshotUrl(finalUrl);

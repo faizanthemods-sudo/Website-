@@ -94,7 +94,7 @@ export const PlansAndDeposit: React.FC<PlansAndDepositProps> = ({
     setError('');
     setUploading(true);
     try {
-      const { url } = await uploadImageToImgBB(file, db.settings.imgbbApiKey);
+      const { url } = await uploadImageToImgBB(file, 'deposit');
       setScreenshotUrl(url);
       showToast({
         type: 'success',

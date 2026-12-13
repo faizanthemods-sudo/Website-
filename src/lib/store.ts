@@ -3,7 +3,7 @@ import {
   FREE_REWARD_ICON_PATH,
 } from './assets';
 import { syncDynamicImageCaches, syncPosterAssetCache } from './assetCache';
-import { pullSupabaseState, pushSupabaseState } from './supabase';
+import { pullRemoteState, pushRemoteState } from './api';
 import type {
   AppDatabase,
   ChatMessage,
@@ -80,7 +80,7 @@ const TWO_HOURS_MS = 120 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
- * Generates a valid RFC4122 UUID so every record inserts cleanly into Supabase uuid columns.
+ * Generates a valid RFC4122 UUID so every record inserts cleanly into MySQL primary keys.
  */
 export function generateId(): string {
   if (typeof crypto !== 'undefined' && crypto.randomUUID) {
@@ -109,31 +109,10 @@ export function generateReferralCode(name: string): string {
   return `${base}${rand}`;
 }
 
-export async function hashPassword(password: string): Promise<string> {
-  const data = new TextEncoder().encode(`malika_salt::${password}`);
-  if (typeof crypto !== 'undefined' && crypto.subtle) {
-    const hashBuffer = await crypto.subtle.digest('SHA-256', data);
-    const bytes = Array.from(new Uint8Array(hashBuffer));
-    return bytes.map((b) => b.toString(16).padStart(2, '0')).join('');
-  }
-  let hash = 0;
-  for (let i = 0; i < password.length; i += 1) {
-    hash = (hash << 5) - hash + password.charCodeAt(i);
-    hash |= 0;
-  }
-  return `h_${Math.abs(hash).toString(16)}`;
-}
-
-export async function verifyPassword(password: string, storedHash: string): Promise<boolean> {
-  if (!storedHash) return false;
-  const computed = await hashPassword(password);
-  return computed === storedHash;
-}
-
 export function getDefaultSettings(): PlatformSettings {
   return {
     platformName: 'Malika Project',
-    imgbbApiKey: '',
+    imgbbConfigured: false,
     whatsappChannelUrl: 'https://whatsapp.com/channel/',
     whatsappRewardAmount: 50,
     registrationBonus: 0,
@@ -452,11 +431,11 @@ export function loadDatabase(): AppDatabase {
 
 export function saveDatabase(db: AppDatabase, prevDb?: AppDatabase | null): void {
   syncSelectiveCaches(db);
-  void pushSupabaseState(db, prevDb);
+  void pushRemoteState(db, prevDb);
 }
 
-export async function hydrateDatabaseFromSupabase(): Promise<AppDatabase | null> {
-  const remote = await pullSupabaseState(getDefaultSettings());
+export async function hydrateDatabaseFromServer(): Promise<AppDatabase | null> {
+  const remote = await pullRemoteState(getDefaultSettings());
   if (remote) {
     syncSelectiveCaches(remote);
     return remote;

@@ -18,9 +18,14 @@ import {
 import { TeamPage } from './components/TeamPage';
 import { ToastViewport } from './components/ToastPortal';
 import { WithdrawPage } from './components/WithdrawPage';
+import {
+  fetchCurrentSessionUser,
+  fetchPublicBootstrap,
+  logoutFromServer,
+} from './lib/api';
 import { warmAndCacheStaticAssets } from './lib/assetCache';
 import {
-  hydrateDatabaseFromSupabase,
+  hydrateDatabaseFromServer,
   loadDatabase,
   loadScreenPreferences,
   loadSession,
@@ -141,6 +146,7 @@ export default function App() {
   const [isProofUploadOpen, setIsProofUploadOpen] = useState(false);
   const [isPlanPosterOpen, setIsPlanPosterOpen] = useState(false);
   const [isRemoteHydrated, setIsRemoteHydrated] = useState(false);
+  const [hasAdminAccount, setHasAdminAccount] = useState(true);
   const lastLocalMutationRef = useRef<number>(0);
   const nextScrollSmoothRef = useRef<boolean>(false);
 
@@ -203,31 +209,86 @@ export default function App() {
     void warmAndCacheStaticAssets();
   }, []);
 
-  // Hydrate from connected Supabase project on startup & poll every 10s for live User/Admin sync
+  // Restore persistent session from HttpOnly JWT cookie and sync from Express + MySQL API
   useEffect(() => {
     let active = true;
 
-    const syncFromRemote = async (isInitial: boolean) => {
+    const bootstrapSessionAndRemote = async () => {
       try {
-        const remote = await hydrateDatabaseFromSupabase();
-        if (!active || !remote) return;
-        if (!isInitial && Date.now() - lastLocalMutationRef.current < 4000) {
-          return;
+        const sessionUser = await fetchCurrentSessionUser();
+        if (!active) return;
+
+        if (sessionUser) {
+          const prevSession = loadSession();
+          const nextSession: SessionState = {
+            authUserId: sessionUser.id,
+            impersonatedUserId:
+              sessionUser.role === 'admin' ? prevSession.impersonatedUserId : null,
+          };
+          setSession(nextSession);
+          saveSession(nextSession);
+
+          const remote = await hydrateDatabaseFromServer();
+          if (!active) return;
+          if (remote) {
+            const { db: withIncomes } = processDuePlanIncomes(remote);
+            const { db: cleaned } = purgeExpiredRelayMessages(withIncomes);
+            setDb(cleaned);
+            syncSelectiveCaches(cleaned, sessionUser.id);
+          }
+        } else {
+          // Not authenticated: clear stale auth session and load public showcase data
+          const cleared: SessionState = { authUserId: null, impersonatedUserId: null };
+          setSession(cleared);
+          saveSession(cleared);
+
+          const pub = await fetchPublicBootstrap();
+          if (!active || !pub) return;
+          setHasAdminAccount(pub.hasAdmin);
+          setDb((prev) => {
+            const merged: AppDatabase = {
+              ...prev,
+              plans: pub.plans,
+              paymentMethods: pub.paymentMethods,
+              settings: pub.settings,
+            };
+            syncSelectiveCaches(merged, null);
+            return merged;
+          });
         }
-        const { db: withIncomes } = processDuePlanIncomes(remote);
-        const { db: cleaned } = purgeExpiredRelayMessages(withIncomes);
-        setDb(cleaned);
-        syncSelectiveCaches(cleaned);
       } finally {
-        if (active && isInitial) {
+        if (active) {
           setIsRemoteHydrated(true);
         }
       }
     };
 
-    void syncFromRemote(true);
-    const pollInterval = window.setInterval(() => {
-      void syncFromRemote(false);
+    void bootstrapSessionAndRemote();
+
+    const pollInterval = window.setInterval(async () => {
+      const curSession = loadSession();
+      if (!curSession.authUserId) {
+        const pub = await fetchPublicBootstrap();
+        if (!active || !pub) return;
+        setHasAdminAccount(pub.hasAdmin);
+        setDb((prev) => ({
+          ...prev,
+          plans: pub.plans,
+          paymentMethods: pub.paymentMethods,
+          settings: pub.settings,
+        }));
+        return;
+      }
+
+      if (Date.now() - lastLocalMutationRef.current < 4000) {
+        return;
+      }
+      const remote = await hydrateDatabaseFromServer();
+      if (!active || !remote) return;
+      const { db: withIncomes } = processDuePlanIncomes(remote);
+      const { db: cleaned } = purgeExpiredRelayMessages(withIncomes);
+      setDb(cleaned);
+      syncSelectiveCaches(cleaned, curSession.authUserId);
     }, 10000);
 
     return () => {
@@ -372,6 +433,7 @@ export default function App() {
   };
 
   const handleLogout = () => {
+    void logoutFromServer();
     const nextSession: SessionState = { authUserId: null, impersonatedUserId: null };
     setSession(nextSession);
     saveSession(nextSession);
@@ -419,6 +481,7 @@ export default function App() {
         <ToastViewport hasHeader={false} />
         <AuthScreen
           db={db}
+          hasAdmin={hasAdminAccount}
           screenPrefs={screenPrefs}
           onAuthComplete={handleAuthComplete}
         />
