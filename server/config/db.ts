@@ -122,6 +122,7 @@ export async function ensureSchema(): Promise<void> {
       is_team_leader TINYINT(1) NOT NULL DEFAULT 0,
       is_account_blocked TINYINT(1) NOT NULL DEFAULT 0,
       is_chat_blocked TINYINT(1) NOT NULL DEFAULT 0,
+      is_ai_chat_active TINYINT(1) NOT NULL DEFAULT 1,
       referral_code VARCHAR(32) NOT NULL,
       referred_by_code VARCHAR(32) NULL,
       joined_via_link TINYINT(1) NOT NULL DEFAULT 0,
@@ -335,7 +336,7 @@ export async function ensureSchema(): Promise<void> {
       id VARCHAR(64) NOT NULL,
       thread_user_id VARCHAR(64) NOT NULL,
       thread_user_name VARCHAR(191) NOT NULL DEFAULT '',
-      sender_role ENUM('user', 'admin') NOT NULL,
+      sender_role VARCHAR(32) NOT NULL DEFAULT 'user',
       sender_name VARCHAR(191) NOT NULL,
       text TEXT NOT NULL,
       image_url TEXT NULL,
@@ -380,6 +381,13 @@ export async function ensureSchema(): Promise<void> {
   };
   await ensureUserColumn('is_account_blocked', 'TINYINT(1) NOT NULL DEFAULT 0 AFTER is_team_leader');
   await ensureUserColumn('is_chat_blocked', 'TINYINT(1) NOT NULL DEFAULT 0 AFTER is_account_blocked');
+  await ensureUserColumn('is_ai_chat_active', 'TINYINT(1) NOT NULL DEFAULT 1 AFTER is_chat_blocked');
+
+  try {
+    await db.query("ALTER TABLE chat_messages MODIFY COLUMN sender_role VARCHAR(32) NOT NULL DEFAULT 'user'");
+  } catch {
+    // Gracefully ignore if already modified or running on fresh table
+  }
 
   // Ensure default platform settings row exists
   const defaultRules = JSON.stringify([
@@ -419,6 +427,35 @@ export async function ensureSchema(): Promise<void> {
       defaultRules,
     ]
   );
+
+  // Ensure all 12 default investment plans exist
+  const defaultPlans = [
+    ['plan-01', 'Plan 1', 700.00, 140.00, 50, 0, 'instant', 'Starter VIP plan with instant first profit and automated 24h returns.', 1],
+    ['plan-02', 'Plan 2', 1200.00, 240.00, 50, 0, 'instant', 'Balanced growth plan with instant first profit and 50-day returns.', 1],
+    ['plan-03', 'Plan 3', 2400.00, 480.00, 50, 0, 'instant', 'Royal silver tier with daily automated payouts.', 1],
+    ['plan-04', 'Plan 4', 4800.00, 960.00, 50, 0, 'instant', 'Royal gold tier with fast daily ROI.', 1],
+    ['plan-05', 'Plan 5', 6000.00, 1200.00, 50, 0, 'instant', 'Executive tier with instant activation yield.', 1],
+    ['plan-06', 'Plan 6', 15000.00, 3000.00, 50, 0, 'instant', 'Emerald crown portfolio with daily withdrawals.', 1],
+    ['plan-07', 'Plan 7', 25000.00, 5000.00, 50, 0, 'instant', 'Ruby diamond tier with high daily returns.', 1],
+    ['plan-08', 'Plan 8', 45000.00, 9000.00, 50, 0, 'instant', 'Sapphire elite tier with accelerated 24h yield.', 1],
+    ['plan-09', 'Plan 9', 70000.00, 14000.00, 50, 0, 'instant', 'Platinum master tier for high volume investors.', 1],
+    ['plan-10', 'Plan 10', 90000.00, 18000.00, 50, 0, 'instant', 'Titanium royal tier with premium daily earnings.', 1],
+    ['plan-11', 'Plan 11', 100000.00, 20000.00, 50, 0, 'instant', 'Grand Sovereign tier with maximum daily ROI.', 1],
+    ['plan-12', 'Plan 12', 200000.00, 40000.00, 50, 0, 'instant', 'Supreme Imperial tier with elite daily returns.', 1],
+  ];
+  for (const p of defaultPlans) {
+    await db.query(
+      `INSERT INTO investment_plans (id, name, price, daily_profit, duration_days, never_expire, first_income_mode, description, is_active)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         name = VALUES(name),
+         price = VALUES(price),
+         daily_profit = VALUES(daily_profit),
+         duration_days = VALUES(duration_days),
+         is_active = VALUES(is_active)`,
+      p
+    );
+  }
 
   schemaInitialized = true;
 }

@@ -62,7 +62,13 @@ INSERT IGNORE INTO `investment_plans` (`id`, `name`, `price`, `daily_profit`, `d
 ('plan-03', 'Plan 3', 2400.00, 480.00, 50, 0, 'instant', 'Royal silver tier with daily automated payouts.', 1),
 ('plan-04', 'Plan 4', 4800.00, 960.00, 50, 0, 'instant', 'Royal gold tier with fast daily ROI.', 1),
 ('plan-05', 'Plan 5', 6000.00, 1200.00, 50, 0, 'instant', 'Executive tier with instant activation yield.', 1),
-('plan-06', 'Plan 6', 15000.00, 3000.00, 50, 0, 'instant', 'Emerald crown portfolio with daily withdrawals.', 1);
+('plan-06', 'Plan 6', 15000.00, 3000.00, 50, 0, 'instant', 'Emerald crown portfolio with daily withdrawals.', 1),
+('plan-07', 'Plan 7', 25000.00, 5000.00, 50, 0, 'instant', 'Ruby diamond tier with high daily returns.', 1),
+('plan-08', 'Plan 8', 45000.00, 9000.00, 50, 0, 'instant', 'Sapphire elite tier with accelerated 24h yield.', 1),
+('plan-09', 'Plan 9', 70000.00, 14000.00, 50, 0, 'instant', 'Platinum master tier for high volume investors.', 1),
+('plan-10', 'Plan 10', 90000.00, 18000.00, 50, 0, 'instant', 'Titanium royal tier with premium daily earnings.', 1),
+('plan-11', 'Plan 11', 100000.00, 20000.00, 50, 0, 'instant', 'Grand Sovereign tier with maximum daily ROI.', 1),
+('plan-12', 'Plan 12', 200000.00, 40000.00, 50, 0, 'instant', 'Supreme Imperial tier with elite daily returns.', 1);
 
 INSERT IGNORE INTO `payment_methods` (`id`, `name`, `logo_url`, `account_number`, `holder_name`, `is_available`) VALUES
 ('pm-easypaisa', 'Easypaisa', '', '03450000000', 'Malika Finance Desk', 1),

@@ -60,7 +60,8 @@ type AdminSection =
   | 'overview'
   | 'deposits'
   | 'withdrawals'
-  | 'screenshots'
+  | 'whatsapp_tasks'
+  | 'withdrawal_proofs'
   | 'plans'
   | 'active_plans'
   | 'promos'
@@ -441,6 +442,40 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         ? `Withdrawal & Advance Tax payment both REJECTED. Rs. ${wd.grossAmount.toLocaleString()} refunded to ${wd.userName}.`
         : `Withdrawal rejected and Rs. ${wd.grossAmount.toLocaleString()} refunded to ${wd.userName}.`
     );
+  };
+
+  const handleToggleUserRole = async (u: User) => {
+    const nextRole = u.role === 'admin' ? 'user' : 'admin';
+    if (u.id === adminUser.id && nextRole !== 'admin') {
+      flashNotice('You cannot remove your own admin role.');
+      return;
+    }
+    try {
+      const res = await fetch(`/api/admin/users/${u.id}/role`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${localStorage.getItem('malika_token') || ''}`,
+        },
+        body: JSON.stringify({ role: nextRole }),
+      });
+      const data = await res.json();
+      if (res.ok && data.user) {
+        onUpdateDb({
+          ...db,
+          users: db.users.map((item) => (item.id === u.id ? { ...item, role: nextRole } : item)),
+        });
+        flashNotice(`Successfully updated ${u.name} role to ${nextRole.toUpperCase()}. SQL: UPDATE users SET role = '${nextRole}' WHERE id = '${u.id}';`);
+      } else {
+        flashNotice(data.error || 'Failed to update user role.');
+      }
+    } catch {
+      flashNotice(`Role updated locally. MySQL query to run: UPDATE users SET role = '${nextRole}' WHERE id = '${u.id}';`);
+      onUpdateDb({
+        ...db,
+        users: db.users.map((item) => (item.id === u.id ? { ...item, role: nextRole } : item)),
+      });
+    }
   };
 
   const handleReviewWhatsappTask = (taskId: string, approve: boolean) => {
@@ -1010,11 +1045,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     { id: 'overview', label: 'Overview' },
     { id: 'deposits', label: 'Deposits', badge: pendingDeposits.length },
     { id: 'withdrawals', label: 'Withdrawals', badge: pendingWithdrawals.length },
-    {
-      id: 'screenshots',
-      label: 'Screenshots',
-      badge: pendingWhatsapp.length + pendingProofs.length,
-    },
+    { id: 'whatsapp_tasks', label: 'WhatsApp Tasks', badge: pendingWhatsapp.length },
+    { id: 'withdrawal_proofs', label: 'Withdrawal Proofs', badge: pendingProofs.length },
     { id: 'plans', label: 'Plans' },
     {
       id: 'active_plans',
@@ -1493,9 +1525,31 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             )}
                           </div>
 
-                          <p className="text-purple-100 font-semibold">
-                            {wd.methodName} · <span className="font-mono text-[#FDE68A]">{wd.accountNumber}</span> · Holder: {wd.holderName}
-                          </p>
+                          <div className="flex items-center gap-2 flex-wrap text-purple-100 font-semibold">
+                            <span>{wd.methodName} · </span>
+                            <span className="font-mono text-[#FDE68A]">{wd.accountNumber}</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard?.writeText(wd.accountNumber);
+                                flashNotice(`Copied account number: ${wd.accountNumber}`);
+                              }}
+                              className="px-2 py-0.5 rounded bg-amber-400/20 text-amber-300 text-[10px] font-bold cursor-pointer"
+                            >
+                              Copy Number
+                            </button>
+                            <span>· Holder: {wd.holderName}</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard?.writeText(wd.holderName);
+                                flashNotice(`Copied holder name: ${wd.holderName}`);
+                              }}
+                              className="px-2 py-0.5 rounded bg-purple-500/20 text-purple-200 text-[10px] font-bold cursor-pointer"
+                            >
+                              Copy Name
+                            </button>
+                          </div>
 
                           <p className="font-mono text-purple-100 tabular-nums">
                             Gross: Rs. {wd.grossAmount.toLocaleString()} · Tax ({wd.taxPercent}%): Rs.{' '}
@@ -1576,8 +1630,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         </div>
       )}
 
-      {/* 4. SCREENSHOTS REVIEW */}
-      {section === 'screenshots' && (
+      {/* 4. WHATSAPP REWARD SCREENSHOTS */}
+      {section === 'whatsapp_tasks' && (
         <div className="space-y-6">
           <section className="royal-glass-card rounded-3xl p-5 sm:p-6 space-y-4">
             <h2 className="font-display font-bold text-lg text-[#FDE68A]">
@@ -1634,7 +1688,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
             )}
           </section>
+        </div>
+      )}
 
+      {/* 5. WITHDRAWAL PROOFS SHOWCASE QUEUE */}
+      {section === 'withdrawal_proofs' && (
+        <div className="space-y-6">
           <section className="royal-glass-card rounded-3xl p-5 sm:p-6 space-y-4">
             <h2 className="font-display font-bold text-lg text-[#FDE68A]">
               Withdrawal Proofs Showcase Queue ({db.proofs.length})
@@ -2944,6 +3003,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             className="px-2.5 py-1.5 rounded-lg royal-btn-glow text-white font-bold text-[11px] cursor-pointer"
                           >
                             Login
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleUserRole(u)}
+                            className={`px-2.5 py-1.5 rounded-lg font-bold text-[11px] cursor-pointer ${
+                              u.role === 'admin'
+                                ? 'bg-purple-600 hover:bg-purple-500 text-white'
+                                : 'royal-btn-gold text-[#1E0B36]'
+                            }`}
+                          >
+                            {u.role === 'admin' ? 'Demote User' : 'Make Admin'}
                           </button>
                           <button
                             type="button"

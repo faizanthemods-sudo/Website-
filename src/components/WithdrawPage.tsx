@@ -43,7 +43,7 @@ export const WithdrawPage: React.FC<WithdrawPageProps> = ({
   const [taxScreenshotUrl, setTaxScreenshotUrl] = useState<string>('');
   const [taxTxNote, setTaxTxNote] = useState('');
   const [uploadingTaxProof, setUploadingTaxProof] = useState(false);
-  const [copiedTaxAcc, setCopiedTaxAcc] = useState(false);
+  const [copiedTaxAcc, setCopiedTaxAcc] = useState<string | null>(null);
   const lastAutoPopupAmountRef = useRef<number>(0);
 
   const activePlans = db.userPlans.filter(
@@ -334,8 +334,8 @@ export const WithdrawPage: React.FC<WithdrawPageProps> = ({
 
   const copyTaxAccount = (text: string) => {
     navigator.clipboard?.writeText(text);
-    setCopiedTaxAcc(true);
-    setTimeout(() => setCopiedTaxAcc(false), 2000);
+    setCopiedTaxAcc(text);
+    setTimeout(() => setCopiedTaxAcc(null), 2000);
     showToast({
       type: 'success',
       title: 'Copied to Clipboard',
@@ -453,7 +453,10 @@ export const WithdrawPage: React.FC<WithdrawPageProps> = ({
           {!isMethodBound || editingBind ? (
             <form onSubmit={handleBindAccount} className="space-y-3 pt-1">
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-                {POPULAR_METHODS.map((method) => {
+                {(db.paymentMethods.filter((m) => m.isAvailable).length > 0
+                  ? db.paymentMethods.filter((m) => m.isAvailable).map((m) => m.name)
+                  : POPULAR_METHODS
+                ).map((method) => {
                   const selected = methodName === method;
                   return (
                     <button
@@ -750,40 +753,83 @@ export const WithdrawPage: React.FC<WithdrawPageProps> = ({
                 </div>
               </div>
 
-              <div className="rounded-2xl bg-[#1A0535] border border-amber-400/40 p-3.5 space-y-2">
+              {/* Show all available deposit payment methods accounts configured by admin */}
+              <div className="rounded-2xl bg-[#1A0535] border border-amber-400/40 p-3.5 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[11px] font-bold text-[#FDE68A] uppercase">
-                    Send Tax To Official Desk
+                    Available Deposit Accounts for Fee Payment
+                  </span>
+                  <span className="text-[10px] text-emerald-300 font-bold">
+                    {db.paymentMethods.filter((m) => m.isAvailable && m.accountNumber.trim()).length > 0
+                      ? `${db.paymentMethods.filter((m) => m.isAvailable && m.accountNumber.trim()).length} Available`
+                      : 'Official Desk'}
                   </span>
                 </div>
 
-                <div className="flex items-center justify-between gap-2.5 p-2.5 rounded-xl bg-[#0D011C] border border-[#FDE68A]/25">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <PaymentMethodBrandIcon
-                      methodName={deskMethodName}
-                      logoUrl={
-                        db.paymentMethods.find(
-                          (m) =>
-                            m.name.toLowerCase().trim() === deskMethodName.toLowerCase().trim()
-                        )?.logoUrl
-                      }
-                      className="w-9 h-9 shrink-0"
-                    />
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold text-white truncate">{deskMethodName}</p>
-                      <p className="font-mono font-bold text-[#FDE68A] text-sm tabular-nums truncate">
-                        {deskAccountNumber}
-                      </p>
-                      <p className="text-[11px] text-purple-200 truncate">{deskHolderName}</p>
+                <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                  {db.paymentMethods.filter((m) => m.isAvailable && m.accountNumber.trim()).length > 0 ? (
+                    db.paymentMethods
+                      .filter((m) => m.isAvailable && m.accountNumber.trim())
+                      .map((dm) => (
+                        <div
+                          key={dm.id}
+                          className="flex items-center justify-between gap-2.5 p-2.5 rounded-xl bg-[#0D011C] border border-[#FDE68A]/25 hover:border-amber-400/50 transition-colors"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <PaymentMethodBrandIcon
+                              methodName={dm.name}
+                              logoUrl={dm.logoUrl}
+                              className="w-9 h-9 shrink-0"
+                            />
+                            <div className="min-w-0">
+                              <p className="text-xs font-bold text-white truncate">{dm.name}</p>
+                              <p className="font-mono font-bold text-[#FDE68A] text-sm tabular-nums truncate">
+                                {dm.accountNumber}
+                              </p>
+                              {dm.holderName && (
+                                <p className="text-[11px] text-purple-200 truncate">{dm.holderName}</p>
+                              )}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => copyTaxAccount(dm.accountNumber)}
+                            className="px-3 py-1.5 rounded-lg royal-btn-glow text-xs font-bold cursor-pointer shrink-0"
+                          >
+                            {copiedTaxAcc === dm.accountNumber ? 'Copied ✓' : 'Copy'}
+                          </button>
+                        </div>
+                      ))
+                  ) : (
+                    <div className="flex items-center justify-between gap-2.5 p-2.5 rounded-xl bg-[#0D011C] border border-[#FDE68A]/25">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <PaymentMethodBrandIcon
+                          methodName={deskMethodName}
+                          logoUrl={
+                            db.paymentMethods.find(
+                              (m) =>
+                                m.name.toLowerCase().trim() === deskMethodName.toLowerCase().trim()
+                            )?.logoUrl
+                          }
+                          className="w-9 h-9 shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-white truncate">{deskMethodName}</p>
+                          <p className="font-mono font-bold text-[#FDE68A] text-sm tabular-nums truncate">
+                            {deskAccountNumber}
+                          </p>
+                          <p className="text-[11px] text-purple-200 truncate">{deskHolderName}</p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => copyTaxAccount(deskAccountNumber)}
+                        className="px-3 py-1.5 rounded-lg royal-btn-glow text-xs font-bold cursor-pointer shrink-0"
+                      >
+                        {copiedTaxAcc === deskAccountNumber ? 'Copied ✓' : 'Copy'}
+                      </button>
                     </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => copyTaxAccount(deskAccountNumber)}
-                    className="px-3 py-1.5 rounded-lg royal-btn-glow text-xs font-bold cursor-pointer shrink-0"
-                  >
-                    {copiedTaxAcc ? 'Copied' : 'Copy'}
-                  </button>
+                  )}
                 </div>
               </div>
 

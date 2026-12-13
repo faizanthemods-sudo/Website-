@@ -452,6 +452,22 @@ export const PlansAndDeposit: React.FC<PlansAndDepositProps> = ({
         </div>
       </div>
 
+      {discountPct > 0 && (
+        <div className="relative overflow-hidden rounded-3xl bg-gradient-to-r from-amber-500/25 via-pink-500/25 to-purple-600/30 border-2 border-amber-300/80 p-4 sm:p-5 text-center space-y-1.5 shadow-[0_0_30px_rgba(253,230,138,0.35)] animate-pulse">
+          <div className="absolute -right-6 -top-6 w-24 h-24 bg-amber-400/20 rounded-full blur-xl pointer-events-none" />
+          <div className="absolute -left-6 -bottom-6 w-24 h-24 bg-pink-500/20 rounded-full blur-xl pointer-events-none" />
+          <span className="inline-block px-3 py-1 rounded-full bg-amber-400/30 border border-amber-300 text-amber-200 text-xs font-black tracking-wider uppercase">
+            🎉 Khushi Wala Mahol · Festive Discount Celebration 🎉
+          </span>
+          <h2 className="font-display font-bold text-base sm:text-lg text-white">
+            Special {discountPct}% OFF Site-Wide Discount is Active!
+          </h2>
+          <p className="text-xs text-purple-100 max-w-md mx-auto">
+            Upgrade your earning power today with discounted plan prices and automated daily profit payouts.
+          </p>
+        </div>
+      )}
+
       {successMsg && (
         <div className="p-3.5 rounded-2xl bg-emerald-500/20 border border-emerald-400/55 text-emerald-100 text-xs sm:text-sm font-medium">
           {successMsg}

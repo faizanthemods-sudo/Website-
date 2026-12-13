@@ -17,6 +17,7 @@ export interface AppUserDto {
   isTeamLeader: boolean;
   isAccountBlocked: boolean;
   isChatBlocked: boolean;
+  isAiChatActive: boolean;
   referralCode: string;
   referredByCode: string | null;
   joinedViaLink: boolean;
@@ -82,6 +83,7 @@ export function mapUserRow(r: RowDataPacket): AppUserDto {
     isTeamLeader: Boolean(r.is_team_leader),
     isAccountBlocked: Boolean(r.is_account_blocked),
     isChatBlocked: Boolean(r.is_chat_blocked),
+    isAiChatActive: r.is_ai_chat_active === undefined || r.is_ai_chat_active === null ? true : Boolean(r.is_ai_chat_active),
     referralCode: String(r.referral_code),
     referredByCode: r.referred_by_code ? String(r.referred_by_code) : null,
     joinedViaLink: Boolean(r.joined_via_link),
@@ -319,12 +321,14 @@ function mapPromoRow(r: RowDataPacket) {
 export function mapChatRow(r: RowDataPacket, usersById?: Map<string, AppUserDto>) {
   const threadUserId = String(r.thread_user_id);
   const owner = usersById?.get(threadUserId);
+  const role: 'user' | 'admin' | 'ai' =
+    r.sender_role === 'admin' ? 'admin' : r.sender_role === 'ai' ? 'ai' : 'user';
   return {
     id: String(r.id),
     threadUserId,
     threadUserName: owner?.name || String(r.thread_user_name || r.sender_name || 'User'),
-    senderRole: r.sender_role === 'admin' ? ('admin' as const) : ('user' as const),
-    senderName: String(r.sender_name || 'User'),
+    senderRole: role,
+    senderName: String(r.sender_name || (role === 'ai' ? 'Malika AI' : 'User')),
     text: String(r.text || ''),
     imageUrl: r.image_url ? String(r.image_url) : undefined,
     seenByRecipient: Boolean(r.seen_by_recipient),

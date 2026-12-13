@@ -1,5 +1,8 @@
 import type { NextFunction, Request, Response } from 'express';
 import multer from 'multer';
+import fs from 'fs';
+import path from 'path';
+import crypto from 'crypto';
 import { ensureSchema, generateUuid, getDbPool, toMysqlDatetime } from '../config/db';
 import type { AuthenticatedRequest } from '../middleware/auth';
 
@@ -58,84 +61,95 @@ export async function uploadImageToImgbbServer(
     return;
   }
 
-  const imgbbKey = process.env.IMGBB_API_KEY?.trim();
-  if (!imgbbKey) {
-    res.status(503).json({
-      error: 'IMGBB_API_KEY is not configured in server .env file.',
-    });
-    return;
-  }
-
   const category = String(req.body?.category || 'general')
     .replace(/[^a-zA-Z0-9_-]/g, '')
     .slice(0, 60) || 'general';
 
-  try {
-    const formData = new FormData();
-    const blob = new Blob([new Uint8Array(file.buffer)], { type: file.mimetype });
-    formData.append('image', blob, file.originalname || 'upload.png');
+  const imgbbKey = process.env.IMGBB_API_KEY?.trim();
 
-    const imgbbResponse = await fetch(
-      `https://api.imgbb.com/1/upload?key=${encodeURIComponent(imgbbKey)}`,
-      {
-        method: 'POST',
-        body: formData,
+  // Try ImgBB if configured, but fall back to local disk storage in /public/uploads for instant loading & zero branding
+  let hostedUrl = '';
+  let deleteUrl: string | null = null;
+  let viaImgBB = false;
+
+  if (imgbbKey) {
+    try {
+      const formData = new FormData();
+      const blob = new Blob([new Uint8Array(file.buffer)], { type: file.mimetype });
+      formData.append('image', blob, file.originalname || 'upload.png');
+
+      const imgbbResponse = await fetch(
+        `https://api.imgbb.com/1/upload?key=${encodeURIComponent(imgbbKey)}`,
+        {
+          method: 'POST',
+          body: formData,
+        }
+      );
+
+      const payload = (await imgbbResponse.json().catch(() => null)) as {
+        success?: boolean;
+        data?: { display_url?: string; url?: string; delete_url?: string };
+        error?: { message?: string };
+      } | null;
+
+      if (imgbbResponse.ok && payload?.success) {
+        hostedUrl = String(payload.data?.display_url || payload.data?.url || '').trim();
+        deleteUrl = payload.data?.delete_url ? String(payload.data.delete_url) : null;
+        if (hostedUrl) viaImgBB = true;
       }
-    );
+    } catch {
+      // Fall through to local storage if ImgBB network fails
+    }
+  }
 
-    const payload = (await imgbbResponse.json().catch(() => null)) as {
-      success?: boolean;
-      data?: { display_url?: string; url?: string; delete_url?: string };
-      error?: { message?: string };
-    } | null;
-
-    if (!imgbbResponse.ok || !payload?.success) {
+  // Fallback / Primary Local Storage in public/uploads for instant loading without branding
+  if (!hostedUrl) {
+    try {
+      const uploadsDir = path.resolve(process.cwd(), 'public', 'uploads');
+      if (!fs.existsSync(uploadsDir)) {
+        fs.mkdirSync(uploadsDir, { recursive: true });
+      }
+      const ext = path.extname(file.originalname || '.jpg') || '.jpg';
+      const filename = `img_${Date.now()}_${crypto.randomBytes(4).toString('hex')}${ext}`;
+      const filePath = path.join(uploadsDir, filename);
+      fs.writeFileSync(filePath, file.buffer);
+      hostedUrl = `/uploads/${filename}`;
+      viaImgBB = false;
+    } catch (err) {
       res.status(502).json({
-        error: payload?.error?.message || 'ImgBB image upload service rejected the image.',
+        error: err instanceof Error ? err.message : 'Failed to save uploaded image on server.',
       });
       return;
     }
-
-    const hostedUrl = String(payload.data?.display_url || payload.data?.url || '').trim();
-    if (!hostedUrl.startsWith('https://') && !hostedUrl.startsWith('http://')) {
-      res.status(502).json({ error: 'ImgBB returned an invalid image URL.' });
-      return;
-    }
-
-    const deleteUrl = payload.data?.delete_url ? String(payload.data.delete_url) : null;
-    const uploadId = generateUuid();
-
-    try {
-      await ensureSchema();
-      await getDbPool().query(
-        `INSERT INTO uploaded_images (
-          id, user_id, category, image_url, delete_url, file_name, mime_type, file_size, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          uploadId,
-          req.authUser?.id ?? null,
-          category,
-          hostedUrl,
-          deleteUrl,
-          file.originalname.slice(0, 240),
-          file.mimetype.slice(0, 90),
-          file.size,
-          toMysqlDatetime(new Date()),
-        ]
-      );
-    } catch {
-      // If DB logging fails, still return the valid ImgBB URL to avoid blocking user flow
-    }
-
-    res.status(201).json({
-      ok: true,
-      id: uploadId,
-      url: hostedUrl,
-      viaImgBB: true,
-    });
-  } catch (err) {
-    res.status(502).json({
-      error: err instanceof Error ? err.message : 'Failed to upload image to ImgBB.',
-    });
   }
+
+  const uploadId = generateUuid();
+  try {
+    await ensureSchema();
+    await getDbPool().query(
+      `INSERT INTO uploaded_images (
+        id, user_id, category, image_url, delete_url, file_name, mime_type, file_size, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        uploadId,
+        req.authUser?.id ?? null,
+        category,
+        hostedUrl,
+        deleteUrl,
+        file.originalname.slice(0, 240),
+        file.mimetype.slice(0, 90),
+        file.size,
+        toMysqlDatetime(new Date()),
+      ]
+    );
+  } catch {
+    // If DB log fails, still return valid URL
+  }
+
+  res.status(201).json({
+    ok: true,
+    id: uploadId,
+    url: hostedUrl,
+    viaImgBB,
+  });
 }

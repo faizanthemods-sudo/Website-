@@ -19,6 +19,7 @@ import {
   mapUserRow,
   persistStateMutation,
 } from '../models/malikaModel';
+import { processMalikaAiMessage } from '../services/aiChatService';
 
 export async function getHealth(_req: Request, res: Response): Promise<void> {
   const status = await checkDatabaseConnection();
@@ -117,7 +118,7 @@ export async function sendChatMessage(req: AuthenticatedRequest, res: Response):
   try {
     await ensureSchema();
     const [ownerRows] = await getDbPool().query<RowDataPacket[]>(
-      'SELECT id, name FROM users WHERE id = ? LIMIT 1',
+      'SELECT id, name, is_ai_chat_active FROM users WHERE id = ? LIMIT 1',
       [threadUserId]
     );
     if (!ownerRows.length) {
@@ -125,6 +126,13 @@ export async function sendChatMessage(req: AuthenticatedRequest, res: Response):
       return;
     }
 
+    const threadUserName = String(ownerRows[0].name || 'User');
+    const isAiChatActive =
+      ownerRows[0].is_ai_chat_active === undefined || ownerRows[0].is_ai_chat_active === null
+        ? true
+        : Boolean(ownerRows[0].is_ai_chat_active);
+
+    // Save user/admin message to MySQL
     await getDbPool().query(
       `INSERT INTO chat_messages (
         id, thread_user_id, thread_user_name, sender_role, sender_name, text, image_url, seen_by_recipient, created_at
@@ -133,7 +141,7 @@ export async function sendChatMessage(req: AuthenticatedRequest, res: Response):
       [
         msgId,
         threadUserId,
-        String(ownerRows[0].name || 'User'),
+        threadUserName,
         senderRole,
         senderName,
         String(message.text || ''),
@@ -142,10 +150,147 @@ export async function sendChatMessage(req: AuthenticatedRequest, res: Response):
       ]
     );
 
-    res.json({ ok: true, id: msgId });
+    // If a user sent a message and AI chat is active for this user, generate Malika AI reply
+    if (senderRole === 'user' && isAiChatActive) {
+      const [recentRows] = await getDbPool().query<RowDataPacket[]>(
+        'SELECT text, sender_role FROM chat_messages WHERE thread_user_id = ? ORDER BY created_at DESC LIMIT 6',
+        [threadUserId]
+      );
+      const lastAiMessage = recentRows.find((r) => r.sender_role === 'ai')?.text;
+
+      const aiRes = await processMalikaAiMessage({
+        userText: String(message.text || ''),
+        userName: req.authUser.name,
+        lastAiMessage,
+      });
+
+      let nextAiActive = true;
+      if (aiRes.isHandoffConfirmed) {
+        nextAiActive = false;
+        await getDbPool().query('UPDATE users SET is_ai_chat_active = 0 WHERE id = ?', [threadUserId]);
+      }
+
+      const aiMsgId = generateUuid();
+      const aiCreatedAt = new Date();
+      await getDbPool().query(
+        `INSERT INTO chat_messages (
+          id, thread_user_id, thread_user_name, sender_role, sender_name, text, image_url, seen_by_recipient, created_at
+        ) VALUES (?, ?, ?, 'ai', 'Malika AI', ?, NULL, 0, ?)`,
+        [
+          aiMsgId,
+          threadUserId,
+          threadUserName,
+          aiRes.replyText,
+          toMysqlDatetime(aiCreatedAt),
+        ]
+      );
+
+      res.json({
+        ok: true,
+        id: msgId,
+        aiMessage: {
+          id: aiMsgId,
+          threadUserId,
+          threadUserName,
+          senderRole: 'ai',
+          senderName: 'Malika AI',
+          text: aiRes.replyText,
+          seenByRecipient: false,
+          createdAt: aiCreatedAt.toISOString(),
+        },
+        isAiChatActive: nextAiActive,
+        isHandoffOffer: aiRes.isHandoffOffer,
+      });
+      return;
+    }
+
+    res.json({ ok: true, id: msgId, isAiChatActive });
   } catch (err) {
     res.status(500).json({
       error: err instanceof Error ? err.message : 'Failed to save chat message.',
+    });
+  }
+}
+
+export async function confirmHumanChat(req: AuthenticatedRequest, res: Response): Promise<void> {
+  if (!req.authUser) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+  const threadUserId = req.authUser.id;
+  try {
+    await ensureSchema();
+    await getDbPool().query('UPDATE users SET is_ai_chat_active = 0 WHERE id = ?', [threadUserId]);
+
+    const confirmMsgId = generateUuid();
+    const createdAt = new Date();
+    const text =
+      'Aapki request confirm ho gayi hai. Malika AI pause ho chuka hai aur chat real person Malika team ko transfer kar di gayi hai. Humara representative jald aapko reply karega.';
+
+    await getDbPool().query(
+      `INSERT INTO chat_messages (
+        id, thread_user_id, thread_user_name, sender_role, sender_name, text, image_url, seen_by_recipient, created_at
+      ) VALUES (?, ?, ?, 'ai', 'Malika AI', ?, NULL, 0, ?)`,
+      [confirmMsgId, threadUserId, req.authUser.name, text, toMysqlDatetime(createdAt)]
+    );
+
+    res.json({
+      ok: true,
+      isAiChatActive: false,
+      aiMessage: {
+        id: confirmMsgId,
+        threadUserId,
+        threadUserName: req.authUser.name,
+        senderRole: 'ai',
+        senderName: 'Malika AI',
+        text,
+        seenByRecipient: false,
+        createdAt: createdAt.toISOString(),
+      },
+    });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to transfer chat to human agent.',
+    });
+  }
+}
+
+export async function toggleThreadAi(req: AuthenticatedRequest, res: Response): Promise<void> {
+  if (!req.authUser || req.authUser.role !== 'admin') {
+    res.status(403).json({ error: 'Admin access required.' });
+    return;
+  }
+  const threadUserId = String(req.params.threadUserId || '').trim();
+  const isAiChatActive = Boolean(req.body?.isAiChatActive);
+  if (!threadUserId) {
+    res.status(400).json({ error: 'threadUserId parameter is required.' });
+    return;
+  }
+
+  try {
+    await ensureSchema();
+    await getDbPool().query('UPDATE users SET is_ai_chat_active = ? WHERE id = ?', [
+      isAiChatActive ? 1 : 0,
+      threadUserId,
+    ]);
+
+    if (isAiChatActive) {
+      const msgId = generateUuid();
+      const createdAt = new Date();
+      const text =
+        'Support desk ne ticket resolve kiya hai. Malika AI dobara active ho chuka hai. Mazeed kisi bhi sawal kelie aap message bhej sakte hain!';
+      await getDbPool().query(
+        `INSERT INTO chat_messages (
+          id, thread_user_id, thread_user_name, sender_role, sender_name, text, image_url, seen_by_recipient, created_at
+        ) VALUES (?, ?, 'User', 'ai', 'Malika AI', ?, NULL, 0, ?)`,
+        [msgId, threadUserId, text, toMysqlDatetime(createdAt)]
+      );
+    }
+
+    res.json({ ok: true, threadUserId, isAiChatActive });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to update AI chat status.',
     });
   }
 }
@@ -196,17 +341,23 @@ export async function markChatThreadRead(req: AuthenticatedRequest, res: Respons
     return;
   }
 
-  // Recipient reading: admin marks 'user' messages as seen; user marks 'admin' messages as seen
-  const targetSenderRole = isAdmin ? 'user' : 'admin';
-
   try {
     await ensureSchema();
-    await getDbPool().query(
-      `UPDATE chat_messages
-       SET seen_by_recipient = 1
-       WHERE thread_user_id = ? AND sender_role = ? AND seen_by_recipient = 0`,
-      [threadUserId, targetSenderRole]
-    );
+    if (isAdmin) {
+      await getDbPool().query(
+        `UPDATE chat_messages
+         SET seen_by_recipient = 1
+         WHERE thread_user_id = ? AND sender_role = 'user' AND seen_by_recipient = 0`,
+        [threadUserId]
+      );
+    } else {
+      await getDbPool().query(
+        `UPDATE chat_messages
+         SET seen_by_recipient = 1
+         WHERE thread_user_id = ? AND sender_role IN ('admin', 'ai') AND seen_by_recipient = 0`,
+        [threadUserId]
+      );
+    }
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({

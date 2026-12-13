@@ -14,10 +14,12 @@ import {
   saveUserChatArchive,
 } from '../lib/store';
 import {
+  confirmHumanChatApi,
   fetchThreadChatMessages,
   markThreadChatReadApi,
   sendChatMessageDirectly,
 } from '../lib/api';
+import { playUserReceiveSound } from '../lib/sound';
 import type { AppDatabase, AppTab, ChatMessage, ScreenPreferences, User } from '../types';
 import {
   MalikaLogoImage,
@@ -408,10 +410,12 @@ interface LiveChatPageProps {
 }
 
 const QUICK_INQUIRIES = [
-  'Deposit activation assistance',
-  'Withdrawal payout status inquiry',
-  'Investment plan questions',
-  'Team guild commission inquiry',
+  'Deposit kese karein?',
+  'Withdrawal kese karein?',
+  'Team commission kitna hai?',
+  'Plans aur Daily Profit',
+  'WhatsApp Task Bonus',
+  'Real support bande se baat karni hai',
 ];
 
 export const LiveChatPage: React.FC<LiveChatPageProps> = ({
@@ -429,6 +433,10 @@ export const LiveChatPage: React.FC<LiveChatPageProps> = ({
   const [uploadError, setUploadError] = useState('');
   const [selectedPhotoPreview, setSelectedPhotoPreview] = useState<string | null>(null);
   const [serverChatBlocked, setServerChatBlocked] = useState(false);
+  const [isAiChatActive, setIsAiChatActive] = useState<boolean>(() =>
+    currentUser.isAiChatActive !== false
+  );
+  const [transferring, setTransferring] = useState(false);
 
   const isChatBlocked = Boolean(currentUser.isChatBlocked || serverChatBlocked);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -488,27 +496,27 @@ export const LiveChatPage: React.FC<LiveChatPageProps> = ({
   useEffect(() => {
     const { archive } = consumeRelayMessagesForUser(db, currentUser.id);
     setMessages(archive);
-    const adminIds = archive.filter((m) => m.senderRole === 'admin').map((m) => m.id);
+    const incomingNonMineIds = archive.filter((m) => m.senderRole !== 'user').map((m) => m.id);
     const latestMs = archive.reduce(
       (max, m) => Math.max(max, new Date(m.createdAt).getTime() || 0),
       Date.now()
     );
-    markUserChatRead(currentUser.id, latestMs, adminIds);
+    markUserChatRead(currentUser.id, latestMs, incomingNonMineIds);
 
-    const hasServerUnread = archive.some((m) => m.senderRole === 'admin' && !m.seenByRecipient);
-    const syncKey = `${currentUser.id}:${adminIds.length}:${adminIds[adminIds.length - 1] || ''}`;
+    const hasServerUnread = archive.some((m) => m.senderRole !== 'user' && !m.seenByRecipient);
+    const syncKey = `${currentUser.id}:${incomingNonMineIds.length}:${incomingNonMineIds[incomingNonMineIds.length - 1] || ''}`;
     if (hasServerUnread && lastReadSyncKeyRef.current !== syncKey) {
       lastReadSyncKeyRef.current = syncKey;
       onMarkThreadReadLocal?.(currentUser.id);
       void markThreadChatReadApi();
-    } else if (adminIds.length > 0 && lastReadSyncKeyRef.current === '') {
+    } else if (incomingNonMineIds.length > 0 && lastReadSyncKeyRef.current === '') {
       lastReadSyncKeyRef.current = syncKey;
       onMarkThreadReadLocal?.(currentUser.id);
       void markThreadChatReadApi();
     }
   }, [db, currentUser.id, onMarkThreadReadLocal]);
 
-  // Active polling every 2.5s to pull real-time full thread (both user + admin messages) from MySQL
+  // Active polling every 2.5s to pull real-time full thread (both user + admin + ai messages) from MySQL
   useEffect(() => {
     let active = true;
 
@@ -519,7 +527,7 @@ export const LiveChatPage: React.FC<LiveChatPageProps> = ({
       const currentArchive = loadUserChatArchive(currentUser.id);
       const existingIds = new Set(currentArchive.map((m) => m.id));
       const missingMsgs = remoteMsgs.filter((m) => !existingIds.has(m.id));
-      const adminIds = remoteMsgs.filter((m) => m.senderRole === 'admin').map((m) => m.id);
+      const incomingNonMineIds = remoteMsgs.filter((m) => m.senderRole !== 'user').map((m) => m.id);
 
       if (missingMsgs.length > 0) {
         const merged = [...currentArchive, ...missingMsgs].sort(
@@ -531,16 +539,21 @@ export const LiveChatPage: React.FC<LiveChatPageProps> = ({
           (max, m) => Math.max(max, new Date(m.createdAt).getTime() || 0),
           Date.now()
         );
-        markUserChatRead(currentUser.id, latestMs, adminIds);
+        // Play melodic chime if new incoming AI or Admin message arrived
+        const hasIncoming = missingMsgs.some((m) => m.senderRole === 'admin' || m.senderRole === 'ai');
+        if (hasIncoming) {
+          playUserReceiveSound();
+        }
+        markUserChatRead(currentUser.id, latestMs, incomingNonMineIds);
         onMarkThreadReadLocal?.(currentUser.id);
         void markThreadChatReadApi();
         scrollToBottom();
-      } else if (remoteMsgs.some((m) => m.senderRole === 'admin' && !m.seenByRecipient)) {
+      } else if (remoteMsgs.some((m) => m.senderRole !== 'user' && !m.seenByRecipient)) {
         const latestMs = remoteMsgs.reduce(
           (max, m) => Math.max(max, new Date(m.createdAt).getTime() || 0),
           Date.now()
         );
-        markUserChatRead(currentUser.id, latestMs, adminIds);
+        markUserChatRead(currentUser.id, latestMs, incomingNonMineIds);
         onMarkThreadReadLocal?.(currentUser.id);
         void markThreadChatReadApi();
       }
@@ -573,6 +586,38 @@ export const LiveChatPage: React.FC<LiveChatPageProps> = ({
     }, 350);
   };
 
+  const handleConfirmHumanTransfer = async () => {
+    if (transferring) return;
+    setTransferring(true);
+    try {
+      const res = await confirmHumanChatApi();
+      if (res.ok) {
+        setIsAiChatActive(false);
+        if (res.aiMessage) {
+          const currentArchive = loadUserChatArchive(currentUser.id);
+          const next = [...currentArchive.filter((m) => m.id !== res.aiMessage!.id), res.aiMessage];
+          saveUserChatArchive(currentUser.id, next);
+          setMessages(next);
+          playUserReceiveSound();
+          scrollToBottom();
+        }
+        showToast({
+          type: 'success',
+          title: 'Transferred to Malika Support Desk',
+          message: 'Your chat is now routed to our human support team.',
+        });
+      } else {
+        showToast({
+          type: 'error',
+          title: 'Transfer Failed',
+          message: res.error || 'Failed to transfer chat to human agent.',
+        });
+      }
+    } finally {
+      setTransferring(false);
+    }
+  };
+
   const sendMessage = async (payload: { text?: string; imageUrl?: string }) => {
     if (isChatBlocked) {
       showToast({
@@ -603,6 +648,7 @@ export const LiveChatPage: React.FC<LiveChatPageProps> = ({
     setMessages(nextArchive);
     setText('');
     setSelectedPhotoPreview(null);
+    scrollToBottom();
 
     // 2. Add to app database state relay queue
     onUpdateDb({
@@ -610,7 +656,7 @@ export const LiveChatPage: React.FC<LiveChatPageProps> = ({
       chatRelayQueue: [...db.chatRelayQueue, msg],
     });
 
-    // 3. Immediately send directly to MySQL server
+    // 3. Send directly to backend
     const res = await sendChatMessageDirectly(msg);
     if (!res.ok && res.code === 'CHAT_BLOCKED') {
       setServerChatBlocked(true);
@@ -622,6 +668,21 @@ export const LiveChatPage: React.FC<LiveChatPageProps> = ({
         title: 'Chat Blocked',
         message: res.error || 'Your live chat access has been blocked by Admin.',
       });
+      return;
+    }
+
+    if (res.isAiChatActive !== undefined) {
+      setIsAiChatActive(res.isAiChatActive);
+    }
+
+    // If an instant AI response arrived, append it and play sound
+    if (res.aiMessage) {
+      const currentLatest = loadUserChatArchive(currentUser.id);
+      const withAi = [...currentLatest.filter((m) => m.id !== res.aiMessage!.id), res.aiMessage];
+      saveUserChatArchive(currentUser.id, withAi);
+      setMessages(withAi);
+      playUserReceiveSound();
+      scrollToBottom();
     }
   };
 
@@ -673,22 +734,26 @@ export const LiveChatPage: React.FC<LiveChatPageProps> = ({
           <div className="relative shrink-0">
             <MalikaLogoImage className="w-10 h-10" />
             <span
-              className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-emerald-500 border-2 border-[#1B0738]"
-              title="Admin Support Online"
+              className={`absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full border-2 border-[#1B0738] ${
+                isAiChatActive ? 'bg-amber-400' : 'bg-emerald-500'
+              }`}
+              title={isAiChatActive ? 'Malika AI Active' : 'Human Support Online'}
             />
           </div>
 
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <h1 className="font-display font-extrabold text-base sm:text-lg text-[#FDE68A] truncate">
-                Malika VIP Live Chat
+                Malika Live Chat
               </h1>
-              <span className="hidden sm:inline-block px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/40 text-[10px] font-bold text-emerald-300">
-                ACTIVE
+              <span className="inline-block px-2 py-0.5 rounded-md bg-gradient-to-r from-purple-500/25 to-amber-500/25 border border-[#FDE68A]/40 text-[10px] font-bold text-[#FDE68A]">
+                {isAiChatActive ? '🤖 MALIKA AI' : '👤 REAL SUPPORT'}
               </span>
             </div>
             <p className="text-xs text-purple-200 truncate">
-              Admin Support Desk · 24/7 Concierge
+              {isAiChatActive
+                ? 'Malika AI 24/7 Smart Desk'
+                : 'Connected to Human Admin Desk'}
             </p>
           </div>
         </div>
@@ -719,20 +784,20 @@ export const LiveChatPage: React.FC<LiveChatPageProps> = ({
         {messages.length === 0 ? (
           <div className="h-full min-h-[300px] flex flex-col items-center justify-center text-center px-4 my-auto">
             <div className="w-18 h-18 rounded-3xl bg-gradient-to-br from-[#4A1680] to-[#1C053B] border-2 border-[#FDE68A]/50 flex items-center justify-center mb-4 shadow-[0_0_30px_rgba(253,230,138,0.35)]">
-              <MorePngIcon name="support" alt="Welcome to Chat" className="w-12 h-12" />
+              <span className="text-3xl">🤖</span>
             </div>
             <p className="font-display font-bold text-xl text-[#FDE68A]">
-              Welcome to Malika VIP Support
+              Assalam-o-Alaikum! Main Malika AI hoon
             </p>
             <p className="text-xs sm:text-sm text-purple-200/85 mt-1.5 max-w-md leading-relaxed">
-              Our finance desk is available 24/7. Ask questions about deposits, withdrawals, or plan earnings.
+              Main 24/7 deposit, withdrawal, plans, daily profit aur team commissions ke mutalliq aapki madad kelie hazir hoon.
             </p>
 
-            {/* Quick Inquiry Chips (hidden when chat is blocked) */}
+            {/* Quick Suggested Inquiry Chips */}
             {!isChatBlocked && (
               <div className="mt-5 w-full max-w-md space-y-2">
                 <span className="block text-[11px] font-bold text-purple-300 uppercase tracking-wider">
-                  Quick Inquiries:
+                  Sawalaat (Quick Questions):
                 </span>
                 <div className="flex flex-wrap gap-2 justify-center">
                   {QUICK_INQUIRIES.map((chip) => (
@@ -740,7 +805,7 @@ export const LiveChatPage: React.FC<LiveChatPageProps> = ({
                       key={chip}
                       type="button"
                       onClick={() => void sendMessage({ text: chip })}
-                      className="px-3.5 py-2 rounded-xl bg-[#220745] hover:bg-[#320C65] border border-[#FDE68A]/35 text-xs font-semibold text-[#FDE68A] transition-colors cursor-pointer"
+                      className="px-3.5 py-2 rounded-xl bg-[#220745] hover:bg-[#320C65] border border-[#FDE68A]/35 text-xs font-semibold text-[#FDE68A] transition-colors cursor-pointer shadow-sm active:scale-97"
                     >
                       {chip}
                     </button>
@@ -752,21 +817,43 @@ export const LiveChatPage: React.FC<LiveChatPageProps> = ({
         ) : (
           messages.map((m) => {
             const isMine = m.senderRole === 'user';
+            const isAi = m.senderRole === 'ai';
+            const isHandoffOfferMessage =
+              isAi &&
+              (m.text.includes('real person Malika team ko send ho') ||
+                m.text.includes('please confirm karein'));
+
             return (
               <div
                 key={m.id}
                 className={`flex flex-col ${isMine ? 'items-end' : 'items-start'} space-y-1`}
               >
                 {!isMine && (
-                  <span className="text-[10px] font-bold text-[#FDE68A] px-1 flex items-center gap-1">
-                    <span>👑 Admin Support Desk</span>
+                  <span className="text-[10px] font-bold text-[#FDE68A] px-1 flex items-center gap-1.5">
+                    {isAi ? (
+                      <>
+                        <span className="text-sm">🤖</span>
+                        <span className="bg-amber-400/20 text-[#FDE68A] px-2 py-0.5 rounded border border-[#FDE68A]/30">
+                          Malika AI · Smart Assistant
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <span className="text-sm">👑</span>
+                        <span className="bg-emerald-500/20 text-emerald-300 px-2 py-0.5 rounded border border-emerald-400/40">
+                          Malika Support Desk · Human Agent
+                        </span>
+                      </>
+                    )}
                   </span>
                 )}
                 <div
                   className={`max-w-[85%] sm:max-w-[72%] rounded-2xl p-3.5 text-xs sm:text-sm space-y-2 shadow-lg ${
                     isMine
                       ? 'royal-btn-glow text-white rounded-br-none border border-[#FDE68A]/50'
-                      : 'bg-[#250849] border border-[#FDE68A]/40 text-white rounded-bl-none'
+                      : isAi
+                      ? 'bg-[#250849] border border-[#FDE68A]/45 text-white rounded-bl-none shadow-[0_0_15px_rgba(253,230,138,0.15)]'
+                      : 'bg-[#180533] border border-emerald-400/45 text-white rounded-bl-none'
                   }`}
                 >
                   {m.imageUrl && (
@@ -784,9 +871,28 @@ export const LiveChatPage: React.FC<LiveChatPageProps> = ({
                       />
                     </a>
                   )}
-                  {m.text && <p className="leading-relaxed break-words font-medium">{m.text}</p>}
+                  {m.text && (
+                    <p className="leading-relaxed break-words font-medium whitespace-pre-line">
+                      {m.text}
+                    </p>
+                  )}
+
+                  {/* One-click Confirm Transfer to Human Agent Button if AI offered handoff */}
+                  {isHandoffOfferMessage && isAiChatActive && (
+                    <div className="pt-2">
+                      <button
+                        type="button"
+                        onClick={handleConfirmHumanTransfer}
+                        disabled={transferring}
+                        className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-stone-950 font-bold text-xs flex items-center justify-center gap-1.5 transition-all shadow-md cursor-pointer active:scale-97 disabled:opacity-50"
+                      >
+                        <span>👤 Confirm: Transfer to Real Human Malika Team Desk</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
 
+                {/* Timestamp only — No tick checkmarks as requested */}
                 <div className="flex items-center gap-1 text-[10px] text-purple-300/75 px-1 tabular-nums">
                   <span>
                     {new Date(m.createdAt).toLocaleTimeString([], {
@@ -794,13 +900,29 @@ export const LiveChatPage: React.FC<LiveChatPageProps> = ({
                       minute: '2-digit',
                     })}
                   </span>
-                  {isMine && <span className="text-[#FDE68A]">✓✓</span>}
                 </div>
               </div>
             );
           })
         )}
       </div>
+
+      {/* Suggested Quick Question Chips Bar above Composer (when chat has messages) */}
+      {!isChatBlocked && messages.length > 0 && (
+        <div className="px-3 sm:px-6 py-2 bg-[#170430]/90 border-t border-[#FDE68A]/20 overflow-x-auto no-scrollbar flex items-center gap-2 shrink-0">
+          <span className="text-[10px] font-bold text-purple-300 shrink-0">Quick:</span>
+          {QUICK_INQUIRIES.map((chip) => (
+            <button
+              key={chip}
+              type="button"
+              onClick={() => void sendMessage({ text: chip })}
+              className="px-2.5 py-1 rounded-lg bg-[#26084D] hover:bg-[#360C6C] border border-[#FDE68A]/30 text-[11px] font-semibold text-[#FDE68A] whitespace-nowrap cursor-pointer transition-colors active:scale-95"
+            >
+              {chip}
+            </button>
+          ))}
+        </div>
+      )}
 
       {uploadError && (
         <div className="px-4 py-2 bg-rose-500/25 border-t border-rose-400/40 text-rose-100 text-xs text-center shrink-0">
@@ -869,7 +991,13 @@ export const LiveChatPage: React.FC<LiveChatPageProps> = ({
               value={text}
               onFocus={handleInputFocus}
               onChange={(e) => setText(e.target.value)}
-              placeholder={uploadingImg ? 'Uploading image...' : 'Type a message to Admin...'}
+              placeholder={
+                uploadingImg
+                  ? 'Uploading image...'
+                  : isAiChatActive
+                  ? 'Ask Malika AI (Urdu, Roman Urdu, English)...'
+                  : 'Type a message to Malika Support Desk...'
+              }
               className="flex-1 h-12 px-4 rounded-2xl royal-gaming-input text-sm text-white placeholder-purple-200/50"
             />
 
