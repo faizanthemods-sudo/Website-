@@ -1226,14 +1226,16 @@ export function consumeRelayMessagesForAdmin(
 export function getUnreadMessagesForUser(db: AppDatabase, userId: string): ChatMessage[] {
   const readAt = getUserChatReadAt(userId);
   const readIds = getUserReadMessageIds(userId);
-  const archive = loadUserChatArchive(userId);
+  const archive = loadUserChatArchive(userId).filter((m) => m.senderRole !== ('ai' as string));
   const combined = mergeAndSortMessages([
     archive,
-    db.chatRelayQueue.filter((m) => m.threadUserId === userId),
+    db.chatRelayQueue.filter(
+      (m) => m.threadUserId === userId && m.senderRole !== ('ai' as string)
+    ),
   ]);
   return combined.filter(
     (m) =>
-      (m.senderRole === 'admin' || m.senderRole === 'ai') &&
+      m.senderRole === 'admin' &&
       !m.seenByRecipient &&
       !readIds.has(m.id) &&
       new Date(m.createdAt).getTime() > readAt

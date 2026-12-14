@@ -313,17 +313,29 @@
       rgba(225, 29, 72, 0.95) 52%,
       rgba(217, 119, 6, 0.95) 100%
     );
-    border: 1px solid rgba(254, 240, 138, 0.72);
+    border: 1px solid rgba(254, 240, 138, 0.78);
     box-shadow: 0 4px 16px -6px rgba(244, 63, 94, 0.62);
   }
 
+  .offer-festive-theme .royal-btn-gold {
+    background: linear-gradient(
+      128deg,
+      #d97706 0%,
+      #fde047 48%,
+      #f59e0b 100%
+    );
+    border: 1px solid rgba(254, 249, 195, 0.92);
+    box-shadow: 0 6px 18px -6px rgba(253, 224, 71, 0.65);
+    color: #16051d;
+  }
+
   .offer-festive-theme .royal-gaming-input {
-    background: rgba(5, 31, 25, 0.92);
-    border: 1px solid rgba(251, 191, 36, 0.48);
+    background: rgba(4, 29, 23, 0.92);
+    border: 1px solid rgba(251, 191, 36, 0.52);
   }
 
   .offer-festive-theme .royal-gaming-input:focus {
-    background: rgba(7, 42, 34, 0.98);
+    background: rgba(6, 40, 32, 0.98);
     border-color: #fde047;
     box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.28);
   }

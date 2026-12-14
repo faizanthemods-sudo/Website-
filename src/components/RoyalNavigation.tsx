@@ -83,11 +83,11 @@ export const RoyalHeader: React.FC<RoyalHeaderProps> = ({
         </nav>
 
         {/* Zone 3: Compact Dual Actions — Upload Screenshot & Recharge */}
-        <div className="shrink-0 flex items-center gap-1 sm:gap-2.5">
+        <div className="shrink-0 flex items-center gap-1.5 sm:gap-2.5">
           <button
             type="button"
             onClick={onOpenUploadProof}
-            className={`px-1.5 min-[360px]:px-2 sm:px-3 py-1.5 sm:py-2 rounded-xl border border-[#FDE68A]/55 text-[#FDE68A] text-[10px] min-[400px]:text-xs font-bold whitespace-nowrap shrink-0 flex items-center gap-1 cursor-pointer transition-colors active:scale-95 ${
+            className={`px-2 sm:px-3 py-1.5 sm:py-2 rounded-xl border border-[#FDE68A]/55 text-[#FDE68A] text-[10.5px] min-[400px]:text-xs font-bold whitespace-nowrap shrink-0 flex items-center gap-1 cursor-pointer transition-colors active:scale-95 ${
               discountEnabled
                 ? 'bg-[#08392D] hover:bg-[#0D4D3D]'
                 : 'bg-[#2E0B5E] hover:bg-[#3F127D]'
@@ -95,13 +95,14 @@ export const RoyalHeader: React.FC<RoyalHeaderProps> = ({
             title="Upload Withdrawal Screenshot"
           >
             <RoyalSvg kind="upload" className="hidden min-[380px]:block w-3.5 h-3.5 shrink-0" />
-            <span>Upload Screenshot</span>
+            <span className="sm:hidden">Upload</span>
+            <span className="hidden sm:inline">Upload Screenshot</span>
           </button>
 
           <button
             type="button"
             onClick={() => onSelectTab('plans')}
-            className="px-2 min-[360px]:px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-xl royal-btn-gold text-[10px] min-[400px]:text-xs font-extrabold whitespace-nowrap shrink-0 flex items-center gap-1 cursor-pointer"
+            className="px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-xl royal-btn-gold text-[10.5px] min-[400px]:text-xs font-extrabold whitespace-nowrap shrink-0 flex items-center gap-1 cursor-pointer"
           >
             <NavPngIcon
               name="plans"
@@ -118,13 +119,13 @@ export const RoyalHeader: React.FC<RoyalHeaderProps> = ({
         <button
           type="button"
           onClick={() => onSelectTab('plans')}
-          className="w-full py-1 px-3 bg-gradient-to-r from-rose-700/95 via-amber-500/95 to-emerald-700/95 text-[#14051F] text-[11px] sm:text-xs font-extrabold tracking-wide flex items-center justify-center gap-2 cursor-pointer border-t border-[#FEF08A]/50 shadow-inner"
+          className="w-full py-1 px-3 bg-gradient-to-r from-rose-700/95 via-amber-500/95 to-emerald-700/95 text-[#14051F] text-[10.5px] sm:text-xs font-extrabold tracking-wide flex items-center justify-center gap-1.5 cursor-pointer border-t border-[#FEF08A]/50 shadow-inner"
         >
-          <span>🎊</span>
+          <span className="shrink-0">🎊</span>
           <span className="truncate">
-            FESTIVAL OFFER LIVE: {discountPercent}% OFF ALL INVESTMENT PLANS — TAP TO CLAIM!
+            FESTIVAL OFFER: {discountPercent}% OFF ALL PLANS — TAP TO CLAIM
           </span>
-          <span>🎁</span>
+          <span className="shrink-0">🎁</span>
         </button>
       )}
 

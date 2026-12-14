@@ -325,12 +325,7 @@ export function mapChatRow(r: RowDataPacket, usersById?: Map<string, AppUserDto>
     id: String(r.id),
     threadUserId,
     threadUserName: owner?.name || String(r.thread_user_name || r.sender_name || 'User'),
-    senderRole:
-      r.sender_role === 'admin'
-        ? ('admin' as const)
-        : r.sender_role === 'ai'
-        ? ('ai' as const)
-        : ('user' as const),
+    senderRole: r.sender_role === 'admin' ? ('admin' as const) : ('user' as const),
     senderName: String(r.sender_name || 'User'),
     text: String(r.text || ''),
     imageUrl: r.image_url ? String(r.image_url) : undefined,
@@ -409,7 +404,9 @@ export async function getScopedStateForUser(authUser: AppUserDto): Promise<AppDa
     db.query<RowDataPacket[]>('SELECT * FROM whatsapp_tasks ORDER BY created_at DESC'),
     db.query<RowDataPacket[]>('SELECT * FROM transactions ORDER BY created_at DESC'),
     db.query<RowDataPacket[]>('SELECT * FROM promo_codes ORDER BY created_at DESC'),
-    db.query<RowDataPacket[]>('SELECT * FROM chat_messages ORDER BY created_at ASC'),
+    db.query<RowDataPacket[]>(
+      "SELECT * FROM chat_messages WHERE sender_role IN ('user', 'admin') ORDER BY created_at ASC"
+    ),
   ]);
 
   const allUsers = usersRows.map(mapUserRow);

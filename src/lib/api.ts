@@ -402,15 +402,7 @@ export async function deleteProofFromApi(
 
 export async function sendChatMessageDirectly(
   msg: ChatMessage
-): Promise<{
-  ok: boolean;
-  error?: string;
-  code?: string;
-  aiReplyMessage?: ChatMessage;
-  handoffOffer?: boolean;
-  transferredToHuman?: boolean;
-  isAiChatActive?: boolean;
-}> {
+): Promise<{ ok: boolean; error?: string; code?: string }> {
   try {
     const res = await apiFetch('/chat/send', {
       method: 'POST',
@@ -421,10 +413,6 @@ export async function sendChatMessageDirectly(
       ok?: boolean;
       error?: string;
       code?: string;
-      aiReplyMessage?: ChatMessage;
-      handoffOffer?: boolean;
-      transferredToHuman?: boolean;
-      isAiChatActive?: boolean;
     };
     if (!res.ok) {
       return {
@@ -433,13 +421,7 @@ export async function sendChatMessageDirectly(
         code: body?.code ? String(body.code) : undefined,
       };
     }
-    return {
-      ok: true,
-      aiReplyMessage: body.aiReplyMessage,
-      handoffOffer: Boolean(body.handoffOffer),
-      transferredToHuman: Boolean(body.transferredToHuman),
-      isAiChatActive: body.isAiChatActive,
-    };
+    return { ok: true };
   } catch (err) {
     return {
       ok: false,
@@ -448,69 +430,14 @@ export async function sendChatMessageDirectly(
   }
 }
 
-export async function confirmHumanChatApi(): Promise<{
-  ok: boolean;
-  isAiChatActive?: boolean;
-  message?: ChatMessage;
-  error?: string;
-}> {
+export async function fetchAllAdminChatMessages(): Promise<ChatMessage[]> {
   try {
-    const res = await apiFetch('/chat/confirm-human', { method: 'POST' });
-    const json = (await res.json().catch(() => ({}))) as {
-      ok?: boolean;
-      isAiChatActive?: boolean;
-      message?: ChatMessage;
-      error?: string;
-    };
-    if (!res.ok) {
-      return { ok: false, error: json.error || 'Failed to transfer chat.' };
-    }
-    return {
-      ok: true,
-      isAiChatActive: Boolean(json.isAiChatActive),
-      message: json.message,
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : 'Failed to transfer chat.',
-    };
-  }
-}
-
-export async function toggleThreadAiApi(
-  threadUserId: string,
-  isAiChatActive: boolean
-): Promise<{
-  ok: boolean;
-  isAiChatActive?: boolean;
-  message?: ChatMessage;
-  error?: string;
-}> {
-  try {
-    const res = await apiFetch(
-      `/chat/threads/${encodeURIComponent(threadUserId)}/ai-toggle`,
-      {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ isAiChatActive }),
-      }
-    );
-    const json = (await res.json().catch(() => ({}))) as {
-      ok?: boolean;
-      isAiChatActive?: boolean;
-      message?: ChatMessage;
-      error?: string;
-    };
-    if (!res.ok) {
-      return { ok: false, error: json.error || 'Failed to update AI chat state.' };
-    }
-    return { ok: true, isAiChatActive: json.isAiChatActive, message: json.message };
-  } catch (err) {
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : 'Failed to update AI chat state.',
-    };
+    const res = await apiFetch('/chat/messages?all=1');
+    if (!res.ok) return [];
+    const json = (await res.json()) as { messages?: ChatMessage[] };
+    return Array.isArray(json.messages) ? json.messages : [];
+  } catch {
+    return [];
   }
 }
 

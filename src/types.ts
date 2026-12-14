@@ -178,7 +178,7 @@ export interface ChatMessage {
   id: string;
   threadUserId: string;
   threadUserName: string;
-  senderRole: 'user' | 'admin' | 'ai';
+  senderRole: 'user' | 'admin';
   senderName: string;
   text: string;
   imageUrl?: string;

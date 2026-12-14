@@ -25,6 +25,7 @@ import {
   createPromoApi,
   deletePromoApi,
   deleteProofFromApi,
+  fetchAllAdminChatMessages,
   fetchThreadChatMessages,
   getBackendDiagnostics,
   markThreadChatReadApi,
@@ -33,7 +34,6 @@ import {
   reviewWhatsappTaskApi,
   sendChatMessageDirectly,
   togglePromoApi,
-  toggleThreadAiApi,
 } from '../lib/api';
 import { playAdminReceiveSound } from '../lib/sound';
 import type {
@@ -190,7 +190,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   // Admin Live Chat state (starts on All Chats inbox list)
-  const [chatCategoryTab, setChatCategoryTab] = useState<'human' | 'ai'>('human');
   const [selectedChatUserId, setSelectedChatUserId] = useState<string>('');
   const [chatSearch, setChatSearch] = useState('');
   const [adminArchiveMap, setAdminArchiveMap] = useState<Record<string, ChatMessage[]>>(() =>
@@ -199,11 +198,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [chatInput, setChatInput] = useState('');
   const [uploadingChatImg, setUploadingChatImg] = useState(false);
   const [moderatingUserId, setModeratingUserId] = useState<string | null>(null);
-  const [togglingAiUserId, setTogglingAiUserId] = useState<string | null>(null);
   const [reviewingTaskId, setReviewingTaskId] = useState<string | null>(null);
   const [reviewingProofId, setReviewingProofId] = useState<string | null>(null);
   const lastAdminReadSyncKeyRef = useRef<string>('');
   const adminChatScrollRef = useRef<HTMLDivElement | null>(null);
+  const isAdminNearBottomRef = useRef<boolean>(true);
+  const prevAdminThreadIdRef = useRef<string>('');
+  const prevAdminLastMsgIdRef = useRef<string>('');
+  const [showAdminJumpBottom, setShowAdminJumpBottom] = useState(false);
 
   useEffect(() => {
     setSettingsForm(db.settings);
@@ -266,14 +268,79 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   }, [section, selectedChatUserId, db]);
 
+  // Live poll all chat threads when Admin is on Live Chat section so new senders jump straight to top
+  useEffect(() => {
+    if (section !== 'chat') return;
+    let active = true;
+
+    const refreshAdminInbox = async () => {
+      const allMsgs = (await fetchAllAdminChatMessages()).filter(
+        (m) => (m.senderRole as string) !== 'ai'
+      );
+      if (!active || allMsgs.length === 0) return;
+
+      const currentMap = { ...loadAdminChatArchive() };
+      const byThread = new Map<string, ChatMessage[]>();
+      allMsgs.forEach((m) => {
+        const list = byThread.get(m.threadUserId) || [];
+        list.push(m);
+        byThread.set(m.threadUserId, list);
+      });
+
+      let changed = false;
+      const newlyArrivedUserMsgs: ChatMessage[] = [];
+      byThread.forEach((remoteThreadMsgs, uid) => {
+        const existing = (currentMap[uid] || []).filter((m) => (m.senderRole as string) !== 'ai');
+        const existingIds = new Set(existing.map((m) => m.id));
+        const missing = remoteThreadMsgs.filter((m) => !existingIds.has(m.id));
+        if (missing.length > 0) {
+          changed = true;
+          currentMap[uid] = [...existing, ...missing].sort(
+            (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+          );
+          missing.forEach((m) => {
+            if (m.senderRole === 'user' && uid !== selectedChatUserId) {
+              newlyArrivedUserMsgs.push(m);
+            }
+          });
+        }
+      });
+
+      if (changed) {
+        saveAdminChatArchive(currentMap);
+        setAdminArchiveMap(currentMap);
+      }
+
+      if (newlyArrivedUserMsgs.length > 0) {
+        const alreadySounded = getAdminNotifiedMessageIds();
+        const freshToSound = newlyArrivedUserMsgs.filter((m) => !alreadySounded.has(m.id));
+        if (freshToSound.length > 0) {
+          markAdminMessagesNotified(freshToSound.map((m) => m.id));
+          playAdminReceiveSound();
+        }
+      }
+    };
+
+    void refreshAdminInbox();
+    const timer = window.setInterval(refreshAdminInbox, 2500);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [section, selectedChatUserId]);
+
   useEffect(() => {
     if (section !== 'chat' || !selectedChatUserId) return;
     let active = true;
     const loadRemoteThread = async () => {
-      const remoteMsgs = await fetchThreadChatMessages(selectedChatUserId);
+      const remoteMsgs = (await fetchThreadChatMessages(selectedChatUserId)).filter(
+        (m) => (m.senderRole as string) !== 'ai'
+      );
       if (!active || remoteMsgs.length === 0) return;
       const currentMap = { ...loadAdminChatArchive() };
-      const existing = currentMap[selectedChatUserId] || [];
+      const existing = (currentMap[selectedChatUserId] || []).filter(
+        (m) => (m.senderRole as string) !== 'ai'
+      );
       const existingIds = new Set(existing.map((m) => m.id));
       const missing = remoteMsgs.filter((m) => !existingIds.has(m.id));
       const userMsgIds = remoteMsgs.filter((m) => m.senderRole === 'user').map((m) => m.id);
@@ -300,7 +367,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       }
     };
     void loadRemoteThread();
-    const timer = window.setInterval(loadRemoteThread, 3500);
+    const timer = window.setInterval(loadRemoteThread, 2500);
     return () => {
       active = false;
       window.clearInterval(timer);
@@ -308,8 +375,52 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   }, [section, selectedChatUserId]);
 
   useEffect(() => {
-    if (section !== 'chat' || !selectedChatUserId || !adminChatScrollRef.current) return;
-    adminChatScrollRef.current.scrollTop = adminChatScrollRef.current.scrollHeight;
+    if (section !== 'chat' || !selectedChatUserId) {
+      prevAdminThreadIdRef.current = '';
+      prevAdminLastMsgIdRef.current = '';
+      isAdminNearBottomRef.current = true;
+      setShowAdminJumpBottom(false);
+      return;
+    }
+
+    const threadChanged = prevAdminThreadIdRef.current !== selectedChatUserId;
+    if (threadChanged) {
+      prevAdminThreadIdRef.current = selectedChatUserId;
+      isAdminNearBottomRef.current = true;
+      setShowAdminJumpBottom(false);
+    }
+
+    const archived = (adminArchiveMap[selectedChatUserId] || []).filter(
+      (m) => (m.senderRole as string) !== 'ai'
+    );
+    const queued = db.chatRelayQueue.filter(
+      (m) => m.threadUserId === selectedChatUserId && (m.senderRole as string) !== 'ai'
+    );
+    const mergedMap = new Map<string, ChatMessage>();
+    archived.forEach((m) => mergedMap.set(m.id, m));
+    queued.forEach((m) => mergedMap.set(m.id, m));
+    const sorted = Array.from(mergedMap.values()).sort(
+      (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+    );
+    const lastMsg = sorted[sorted.length - 1];
+    const lastMsgId = lastMsg?.id || '';
+    const hasNewLastMsg = lastMsgId !== '' && lastMsgId !== prevAdminLastMsgIdRef.current;
+    prevAdminLastMsgIdRef.current = lastMsgId;
+
+    if (!adminChatScrollRef.current) return;
+
+    const shouldAutoScroll =
+      threadChanged ||
+      (hasNewLastMsg && (lastMsg?.senderRole === 'admin' || isAdminNearBottomRef.current));
+
+    if (shouldAutoScroll) {
+      window.requestAnimationFrame(() => {
+        if (!adminChatScrollRef.current) return;
+        adminChatScrollRef.current.scrollTop = adminChatScrollRef.current.scrollHeight;
+        isAdminNearBottomRef.current = true;
+        setShowAdminJumpBottom(false);
+      });
+    }
   }, [section, selectedChatUserId, adminArchiveMap, db.chatRelayQueue]);
 
   useEffect(() => {
@@ -733,54 +844,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     flashNotice(`Created promo code ${cleanCode} (+Rs. ${reward.toLocaleString()}, max ${maxUses} uses).`);
   };
 
-  const handleToggleThreadAi = async (threadUserId: string, nextAiActive: boolean) => {
-    if (!threadUserId || togglingAiUserId) return;
-    setTogglingAiUserId(threadUserId);
-    try {
-      const res = await toggleThreadAiApi(threadUserId, nextAiActive);
-      if (!res.ok) {
-        showToast({
-          type: 'error',
-          title: 'Action Failed',
-          message: res.error || 'Could not update AI status for this chat.',
-        });
-        return;
-      }
-
-      const nextUsers = db.users.map((u) =>
-        u.id === threadUserId ? { ...u, isAiChatActive: nextAiActive } : u
-      );
-
-      let nextQueue = db.chatRelayQueue;
-      if (res.message) {
-        const archiveMap = { ...loadAdminChatArchive() };
-        const existing = archiveMap[threadUserId] || [];
-        if (!existing.some((m) => m.id === res.message!.id)) {
-          archiveMap[threadUserId] = [...existing, res.message];
-          saveAdminChatArchive(archiveMap);
-          setAdminArchiveMap(archiveMap);
-        }
-        if (!nextQueue.some((m) => m.id === res.message!.id)) {
-          nextQueue = [...nextQueue, res.message];
-        }
-      }
-
-      onUpdateDb({
-        ...db,
-        users: nextUsers,
-        chatRelayQueue: nextQueue,
-      });
-
-      flashNotice(
-        nextAiActive
-          ? 'Marked resolved & turned Malika AI back ON for this user.'
-          : 'Took over chat! Malika AI is now OFF for this user.'
-      );
-    } finally {
-      setTogglingAiUserId(null);
-    }
-  };
-
   const handleDirectActivatePlan = (e: React.FormEvent) => {
     e.preventDefault();
     const targetUser = db.users.find((u) => u.id === directUserId);
@@ -913,6 +976,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       ...db,
       chatRelayQueue: [...db.chatRelayQueue, msg],
     });
+    isAdminNearBottomRef.current = true;
+    setShowAdminJumpBottom(false);
     void sendChatMessageDirectly(msg);
     setChatInput('');
   };
@@ -1055,8 +1120,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const items = Array.from(threadIds)
       .map((uid) => {
         const userObj = userMap.get(uid);
-        const archived = adminArchiveMap[uid] || [];
-        const queued = db.chatRelayQueue.filter((m) => m.threadUserId === uid);
+        const archived = (adminArchiveMap[uid] || []).filter(
+          (m) => (m.senderRole as string) !== 'ai'
+        );
+        const queued = db.chatRelayQueue.filter(
+          (m) => m.threadUserId === uid && (m.senderRole as string) !== 'ai'
+        );
         const mergedMap = new Map<string, ChatMessage>();
         archived.forEach((m) => mergedMap.set(m.id, m));
         queued.forEach((m) => mergedMap.set(m.id, m));
@@ -1072,16 +1141,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             new Date(m.createdAt).getTime() > lastRead
         ).length;
         const lastMsg = messages[messages.length - 1] || null;
-        const lastMsgTime = lastMsg ? new Date(lastMsg.createdAt).getTime() : 0;
+        const lastMsgTime = messages.reduce(
+          (max, m) => Math.max(max, new Date(m.createdAt).getTime() || 0),
+          0
+        );
 
         const displayName = userObj?.name || lastMsg?.threadUserName || 'Investor';
         const displayPhone = userObj?.phone || '';
-        const isAiActive = userObj?.isAiChatActive !== false;
 
         return {
           userId: uid,
           user: userObj || null,
-          isAiActive,
           displayName,
           displayPhone,
           messages,
@@ -1099,6 +1169,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         );
       });
 
+    // Always put the user who sent the latest message at the VERY TOP
     items.sort((a, b) => {
       if (b.lastMsgTime !== a.lastMsgTime) return b.lastMsgTime - a.lastMsgTime;
       return b.unreadCount - a.unreadCount;
@@ -1106,23 +1177,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
     return items;
   }, [nonAdminUsers, adminArchiveMap, db.chatRelayQueue, chatSearch]);
-
-  const humanChatThreads = useMemo(
-    () => chatInboxThreads.filter((t) => !t.isAiActive),
-    [chatInboxThreads]
-  );
-  const aiChatThreads = useMemo(
-    () => chatInboxThreads.filter((t) => t.isAiActive),
-    [chatInboxThreads]
-  );
-  const humanUnreadCount = useMemo(
-    () => humanChatThreads.reduce((sum, t) => sum + t.unreadCount, 0),
-    [humanChatThreads]
-  );
-  const aiUnreadCount = useMemo(
-    () => aiChatThreads.reduce((sum, t) => sum + t.unreadCount, 0),
-    [aiChatThreads]
-  );
 
   const navItems: { id: AdminSection; label: string; badge?: number }[] = [
     { id: 'overview', label: 'Overview' },
@@ -1145,8 +1199,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const activeThreadMessages = useMemo(() => {
     if (!selectedChatUserId) return [];
-    const archived = adminArchiveMap[selectedChatUserId] || [];
-    const queued = db.chatRelayQueue.filter((m) => m.threadUserId === selectedChatUserId);
+    const archived = (adminArchiveMap[selectedChatUserId] || []).filter(
+      (m) => (m.senderRole as string) !== 'ai'
+    );
+    const queued = db.chatRelayQueue.filter(
+      (m) => m.threadUserId === selectedChatUserId && (m.senderRole as string) !== 'ai'
+    );
     const mergedMap = new Map<string, ChatMessage>();
     archived.forEach((m) => mergedMap.set(m.id, m));
     queued.forEach((m) => mergedMap.set(m.id, m));
@@ -3206,243 +3264,164 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         </div>
       )}
 
-      {/* 9. ADMIN LIVE CHAT (Person Support vs AI Automated Chats + Take Over / Resolve+AI) */}
+      {/* 9. REDESIGNED ADMIN LIVE CHAT (Newest Message Always on Top, Human Support Only) */}
       {section === 'chat' && (
-        <div className="royal-glass-card rounded-3xl overflow-hidden">
+        <div className="royal-glass-card rounded-3xl overflow-hidden border border-[#FDE68A]/35">
           {!selectedChatUserId ? (
-            /* Step 1: Categorized Inbox List */
+            /* Step 1: Unified Inbox List sorted strictly by latest activity */
             <div className="flex flex-col">
-              <div className="p-4 sm:p-5 border-b border-[#FDE68A]/20 bg-[#210744]/85 space-y-3">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <h2 className="font-display font-bold text-lg text-[#FDE68A]">
-                        Live Support Console ({chatInboxThreads.length})
-                      </h2>
-                      {unreadChatCount > 0 && (
-                        <span className="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-mono font-bold">
-                          {unreadChatCount} Unread
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-xs text-purple-200/80">
-                      Open any AI or Person conversation to read history, take over from AI, or mark resolved.
-                    </p>
+              <div className="p-4 sm:p-5 border-b border-[#FDE68A]/20 bg-gradient-to-r from-[#230847] via-[#2C0B57] to-[#1D053B] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <h2 className="font-display font-bold text-lg text-[#FDE68A]">
+                      Live Support Inbox ({chatInboxThreads.length})
+                    </h2>
+                    {unreadChatCount > 0 && (
+                      <span className="px-2.5 py-0.5 rounded-full bg-rose-600 text-white text-[11px] font-mono font-bold tabular-nums">
+                        {unreadChatCount} New
+                      </span>
+                    )}
                   </div>
-
-                  <input
-                    type="text"
-                    value={chatSearch}
-                    onChange={(e) => setChatSearch(e.target.value)}
-                    placeholder="Search user name or phone..."
-                    className="h-10 px-3.5 rounded-xl royal-gaming-input text-sm sm:w-64"
-                  />
+                  <p className="text-xs text-purple-200/85 mt-0.5">
+                    Latest messages automatically move to the top of the list.
+                  </p>
                 </div>
 
-                {/* Two Distinct Sections: Person Chats vs AI Chats */}
-                <div className="grid grid-cols-2 gap-2 bg-[#140329] p-1.5 rounded-2xl border border-[#FDE68A]/30">
-                  <button
-                    type="button"
-                    onClick={() => setChatCategoryTab('human')}
-                    className={`min-h-[42px] px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer ${
-                      chatCategoryTab === 'human'
-                        ? 'royal-btn-gold text-[#1E0B36] shadow-md'
-                        : 'text-purple-200 hover:bg-white/5 hover:text-white'
-                    }`}
-                  >
-                    <span>👤 Person Chats ({humanChatThreads.length})</span>
-                    {humanUnreadCount > 0 && (
-                      <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-mono">
-                        {humanUnreadCount}
-                      </span>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setChatCategoryTab('ai')}
-                    className={`min-h-[42px] px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer ${
-                      chatCategoryTab === 'ai'
-                        ? 'bg-gradient-to-r from-cyan-500 to-indigo-500 text-white shadow-md'
-                        : 'text-purple-200 hover:bg-white/5 hover:text-white'
-                    }`}
-                  >
-                    <span>🤖 AI Chats ({aiChatThreads.length})</span>
-                    {aiUnreadCount > 0 && (
-                      <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-mono">
-                        {aiUnreadCount}
-                      </span>
-                    )}
-                  </button>
-                </div>
+                <input
+                  type="text"
+                  value={chatSearch}
+                  onChange={(e) => setChatSearch(e.target.value)}
+                  placeholder="Search user name or phone..."
+                  className="h-10 px-3.5 rounded-xl royal-gaming-input text-sm sm:w-64"
+                />
               </div>
 
-              {(() => {
-                const visibleThreads =
-                  chatCategoryTab === 'human' ? humanChatThreads : aiChatThreads;
-
-                if (visibleThreads.length === 0) {
-                  return (
-                    <div className="p-10 text-center space-y-2">
-                      <div className="w-12 h-12 rounded-2xl bg-[#270952] border border-[#FDE68A]/40 flex items-center justify-center mx-auto text-[#FDE68A]">
-                        <RoyalSvg kind="chat" className="w-6 h-6" />
-                      </div>
-                      <p className="font-display font-bold text-sm text-[#FDE68A]">
-                        {chatSearch.trim()
-                          ? 'No matching users found'
-                          : chatCategoryTab === 'human'
-                          ? 'No Person / Human chats waiting'
-                          : 'No active AI chats yet'}
-                      </p>
-                      <p className="text-xs text-purple-200/75 max-w-sm mx-auto">
-                        {chatSearch.trim()
-                          ? 'Try searching a different name or phone number.'
-                          : chatCategoryTab === 'human'
-                          ? 'When users confirm talking to Malika Team or you take over a chat, they appear here.'
-                          : 'Automated conversations handled by Malika AI appear here.'}
-                      </p>
-                    </div>
-                  );
-                }
-
-                return (
-                  <div className="divide-y divide-[#FDE68A]/15 max-h-[68vh] overflow-y-auto">
-                    {visibleThreads.map((thread) => {
-                      const last = thread.lastMsg;
-                      const previewText = !last
-                        ? 'Tap to start conversation'
-                        : last.imageUrl && !last.text
-                        ? '📷 Sent an image'
-                        : `${
-                            last.senderRole === 'admin'
-                              ? 'You: '
-                              : last.senderRole === 'ai'
-                              ? '🤖 AI: '
-                              : ''
-                          }${last.text}`;
-                      const timeStr = last
-                        ? new Date(last.createdAt).toLocaleTimeString([], {
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })
-                        : '';
-
-                      return (
-                        <button
-                          key={thread.userId}
-                          type="button"
-                          onClick={() => setSelectedChatUserId(thread.userId)}
-                          className={`w-full px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 text-left cursor-pointer transition-colors ${
-                            thread.unreadCount > 0
-                              ? 'bg-[#3B1074]/55 hover:bg-[#49158F]/70'
-                              : 'hover:bg-white/5'
-                          }`}
-                        >
-                          <div className="flex items-center gap-3 min-w-0 flex-1">
-                            <div className="relative w-11 h-11 rounded-2xl bg-gradient-to-br from-[#6D28D9] to-[#3B0764] border border-[#FDE68A]/50 flex items-center justify-center font-display font-bold text-sm text-[#FDE68A] shrink-0">
-                              {thread.displayName.slice(0, 2).toUpperCase()}
-                              {thread.unreadCount > 0 && (
-                                <span className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-rose-500 border-2 border-[#180632]" />
-                              )}
-                            </div>
-
-                            <div className="min-w-0 flex-1 space-y-0.5">
-                              <div className="flex items-center gap-2 flex-wrap">
-                                <span className="font-bold text-sm text-white truncate">
-                                  {thread.displayName}
-                                </span>
-                                {thread.displayPhone && (
-                                  <span className="text-[11px] font-mono text-[#FDE68A]/85 tabular-nums">
-                                    {thread.displayPhone}
-                                  </span>
-                                )}
-                                <span
-                                  className={`px-1.5 py-0.5 rounded text-[9.5px] font-bold border ${
-                                    thread.isAiActive
-                                      ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200'
-                                      : 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
-                                  }`}
-                                >
-                                  {thread.isAiActive ? '🤖 AI Active' : '👤 Human Desk'}
-                                </span>
-                                {thread.user?.isAccountBlocked && (
-                                  <span className="px-1.5 py-0.5 rounded bg-rose-500/25 border border-rose-400/60 text-[9.5px] font-bold text-rose-200">
-                                    Acc Blocked
-                                  </span>
-                                )}
-                                {thread.user?.isChatBlocked && (
-                                  <span className="px-1.5 py-0.5 rounded bg-orange-500/25 border border-orange-400/60 text-[9.5px] font-bold text-orange-200">
-                                    Chat Blocked
-                                  </span>
-                                )}
-                              </div>
-                              <p
-                                className={`text-xs truncate ${
-                                  thread.unreadCount > 0
-                                    ? 'text-white font-semibold'
-                                    : 'text-purple-200/75'
-                                }`}
-                              >
-                                {previewText}
-                              </p>
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-2.5 shrink-0">
-                            <div className="text-right space-y-1">
-                              {timeStr && (
-                                <span className="block text-[10px] text-purple-200/70 tabular-nums">
-                                  {timeStr}
-                                </span>
-                              )}
-                              {thread.unreadCount > 0 && (
-                                <span className="inline-flex items-center justify-center min-w-[22px] h-5 px-1.5 rounded-full bg-rose-600 text-white text-[10px] font-mono font-bold">
-                                  {thread.unreadCount}
-                                </span>
-                              )}
-                            </div>
-                            <RoyalSvg kind="chevron" className="w-4 h-4 text-[#FDE68A]" />
-                          </div>
-                        </button>
-                      );
-                    })}
+              {chatInboxThreads.length === 0 ? (
+                <div className="p-10 text-center space-y-2.5">
+                  <div className="w-12 h-12 rounded-2xl bg-[#270952] border border-[#FDE68A]/40 flex items-center justify-center mx-auto text-[#FDE68A]">
+                    <RoyalSvg kind="chat" className="w-6 h-6" />
                   </div>
-                );
-              })()}
+                  <p className="font-display font-bold text-sm text-[#FDE68A]">
+                    {chatSearch.trim() ? 'No matching users found' : 'No active messages yet'}
+                  </p>
+                  <p className="text-xs text-purple-200/75 max-w-sm mx-auto">
+                    {chatSearch.trim()
+                      ? 'Try searching a different name or phone number.'
+                      : 'When any user sends a message in Live Chat, they will appear right at the top here.'}
+                  </p>
+                </div>
+              ) : (
+                <div className="divide-y divide-[#FDE68A]/15 max-h-[68vh] overflow-y-auto">
+                  {chatInboxThreads.map((thread) => {
+                    const last = thread.lastMsg;
+                    const previewText = !last
+                      ? 'Tap to open conversation'
+                      : last.imageUrl && !last.text
+                      ? '📷 Shared an image'
+                      : `${last.senderRole === 'admin' ? 'You: ' : ''}${last.text}`;
+                    const timeStr = last
+                      ? new Date(last.createdAt).toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })
+                      : '';
+
+                    return (
+                      <button
+                        key={thread.userId}
+                        type="button"
+                        onClick={() => setSelectedChatUserId(thread.userId)}
+                        className={`w-full px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 text-left cursor-pointer transition-colors ${
+                          thread.unreadCount > 0
+                            ? 'bg-[#3B1074]/60 hover:bg-[#49158F]/75'
+                            : 'hover:bg-white/5'
+                        }`}
+                      >
+                        <div className="flex items-center gap-3 min-w-0 flex-1">
+                          <div className="relative w-11 h-11 rounded-2xl bg-gradient-to-br from-[#6D28D9] to-[#3B0764] border border-[#FDE68A]/50 flex items-center justify-center font-display font-bold text-sm text-[#FDE68A] shrink-0">
+                            {thread.displayName.slice(0, 2).toUpperCase()}
+                            {thread.unreadCount > 0 && (
+                              <span className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-rose-500 border-2 border-[#180632]" />
+                            )}
+                          </div>
+
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-bold text-sm text-white truncate">
+                                {thread.displayName}
+                              </span>
+                              {thread.displayPhone && (
+                                <span className="text-[11px] font-mono text-[#FDE68A]/90 tabular-nums">
+                                  {thread.displayPhone}
+                                </span>
+                              )}
+                              {thread.user?.isAccountBlocked && (
+                                <span className="px-1.5 py-0.5 rounded bg-rose-500/25 border border-rose-400/60 text-[9.5px] font-bold text-rose-200">
+                                  Acc Blocked
+                                </span>
+                              )}
+                              {thread.user?.isChatBlocked && (
+                                <span className="px-1.5 py-0.5 rounded bg-orange-500/25 border border-orange-400/60 text-[9.5px] font-bold text-orange-200">
+                                  Chat Blocked
+                                </span>
+                              )}
+                            </div>
+                            <p
+                              className={`text-xs truncate ${
+                                thread.unreadCount > 0
+                                  ? 'text-white font-semibold'
+                                  : 'text-purple-200/75'
+                              }`}
+                            >
+                              {previewText}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2.5 shrink-0">
+                          <div className="text-right space-y-1">
+                            {timeStr && (
+                              <span className="block text-[10px] text-purple-200/75 tabular-nums">
+                                {timeStr}
+                              </span>
+                            )}
+                            {thread.unreadCount > 0 && (
+                              <span className="inline-flex items-center justify-center min-w-[22px] h-5 px-1.5 rounded-full bg-rose-600 text-white text-[10px] font-mono font-bold tabular-nums">
+                                {thread.unreadCount}
+                              </span>
+                            )}
+                          </div>
+                          <RoyalSvg kind="chevron" className="w-4 h-4 text-[#FDE68A]" />
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           ) : (
-            /* Step 2: Full Chat Box View (Take Over / Mark Resolved + AI Toggle + Block Controls) */
+            /* Step 2: Redesigned Direct Chat View */
             (() => {
               const selectedUser = db.users.find((u) => u.id === selectedChatUserId);
               const isModBusy = selectedUser ? moderatingUserId === selectedUser.id : false;
-              const isAiOn = selectedUser?.isAiChatActive !== false;
-              const isAiBusy = togglingAiUserId === selectedChatUserId;
 
               return (
                 <div className="flex flex-col h-[74vh] min-h-[500px] max-h-[780px]">
-                  <div className="px-4 sm:px-5 py-3.5 border-b border-[#FDE68A]/25 bg-[#230847]/95 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 shrink-0">
+                  <div className="px-4 sm:px-5 py-3.5 border-b border-[#FDE68A]/25 bg-gradient-to-r from-[#230847] via-[#2C0B57] to-[#1D053B] flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 shrink-0">
                     <div className="flex items-center gap-3 min-w-0">
                       <button
                         type="button"
                         onClick={() => setSelectedChatUserId('')}
-                        className="px-3 py-1.5 rounded-xl bg-[#160430] hover:bg-[#310B66] border border-[#FDE68A]/50 text-xs font-bold text-[#FDE68A] cursor-pointer shrink-0 flex items-center gap-1"
+                        className="px-3 py-1.5 rounded-xl bg-[#160430] hover:bg-[#310B66] border border-[#FDE68A]/50 text-xs font-bold text-[#FDE68A] cursor-pointer shrink-0 flex items-center gap-1 whitespace-nowrap"
                       >
                         <RoyalSvg kind="chevron" className="w-3.5 h-3.5 rotate-180" />
-                        <span>Back</span>
+                        <span>Inbox</span>
                       </button>
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
                           <p className="font-display font-bold text-sm sm:text-base text-white truncate">
                             {selectedUser?.name || 'Investor'}
                           </p>
-                          <span
-                            className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${
-                              isAiOn
-                                ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200'
-                                : 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
-                            }`}
-                          >
-                            {isAiOn ? '🤖 AI Active' : '👤 Human Support'}
-                          </span>
                           {selectedUser?.isAccountBlocked && (
                             <span className="px-2 py-0.5 rounded bg-rose-500/25 border border-rose-400/60 text-[10px] font-bold text-rose-200">
                               Account Blocked
@@ -3465,32 +3444,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
                     {selectedUser && (
                       <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                        {isAiOn ? (
-                          <button
-                            type="button"
-                            disabled={isAiBusy}
-                            onClick={() => void handleToggleThreadAi(selectedUser.id, false)}
-                            className="px-3 py-1.5 rounded-xl royal-btn-gold text-[11px] font-extrabold text-[#1E0B36] cursor-pointer disabled:opacity-50"
-                          >
-                            {isAiBusy ? 'Updating...' : 'Take Over (Off AI)'}
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={isAiBusy}
-                            onClick={() => void handleToggleThreadAi(selectedUser.id, true)}
-                            className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-cyan-500 to-emerald-500 hover:brightness-110 text-white text-[11px] font-extrabold cursor-pointer disabled:opacity-50"
-                          >
-                            {isAiBusy ? 'Updating...' : '✅ Resolve & Turn On AI'}
-                          </button>
-                        )}
                         <button
                           type="button"
                           disabled={isModBusy}
                           onClick={() =>
                             void handleToggleUserModeration(selectedUser, 'isAccountBlocked')
                           }
-                          className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer disabled:opacity-50 ${
+                          className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap ${
                             selectedUser.isAccountBlocked
                               ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
                               : 'bg-rose-600 hover:bg-rose-500 text-white border border-rose-300/40'
@@ -3504,7 +3464,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           onClick={() =>
                             void handleToggleUserModeration(selectedUser, 'isChatBlocked')
                           }
-                          className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer disabled:opacity-50 ${
+                          className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap ${
                             selectedUser.isChatBlocked
                               ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
                               : 'bg-amber-600 hover:bg-amber-500 text-white border border-amber-300/40'
@@ -3515,7 +3475,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         <button
                           type="button"
                           onClick={() => onImpersonateUser(selectedUser.id)}
-                          className="px-3 py-1.5 rounded-xl royal-btn-glow text-[11px] font-bold text-white cursor-pointer"
+                          className="px-3 py-1.5 rounded-xl royal-btn-glow text-[11px] font-bold text-white cursor-pointer whitespace-nowrap"
                         >
                           Open Account
                         </button>
@@ -3523,72 +3483,93 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     )}
                   </div>
 
-                  <div
-                    ref={adminChatScrollRef}
-                    className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3 bg-[#15042C]/80 chat-scroll-anchor"
-                  >
-                    {activeThreadMessages.length === 0 ? (
-                      <div className="h-full flex items-center justify-center text-xs text-purple-200/80">
-                        No messages in this conversation yet. Send a message below.
-                      </div>
-                    ) : (
-                      activeThreadMessages.map((m) => {
-                        const isMine = m.senderRole === 'admin';
-                        const isAi = m.senderRole === 'ai';
-                        return (
-                          <div
-                            key={m.id}
-                            className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
-                          >
-                            <span
-                              className={`text-[10px] font-bold mb-0.5 px-1 ${
-                                isMine
-                                  ? 'text-[#FDE68A]'
-                                  : isAi
-                                  ? 'text-cyan-300'
-                                  : 'text-purple-200'
-                              }`}
-                            >
-                              {isMine ? '👑 Admin' : isAi ? '🤖 Malika AI' : `👤 ${selectedUser?.name || 'User'}`}
-                            </span>
+                  <div className="relative flex-1 min-h-0 flex flex-col">
+                    <div
+                      ref={adminChatScrollRef}
+                      onScroll={(e) => {
+                        const el = e.currentTarget;
+                        const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+                        const nearBottom = distFromBottom < 80;
+                        isAdminNearBottomRef.current = nearBottom;
+                        setShowAdminJumpBottom(!nearBottom && activeThreadMessages.length > 0);
+                      }}
+                      className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3 bg-[#15042C]/85"
+                    >
+                      {activeThreadMessages.length === 0 ? (
+                        <div className="h-full flex items-center justify-center text-xs text-purple-200/80">
+                          No messages in this conversation yet. Send a message below.
+                        </div>
+                      ) : (
+                        activeThreadMessages.map((m) => {
+                          const isMine = m.senderRole === 'admin';
+                          return (
                             <div
-                              className={`max-w-[82%] sm:max-w-[70%] rounded-2xl px-3.5 py-2.5 text-xs sm:text-sm space-y-2 ${
-                                isMine
-                                  ? 'royal-btn-glow text-white rounded-br-sm'
-                                  : isAi
-                                  ? 'bg-[#1A1344] border border-cyan-400/45 text-cyan-50 rounded-bl-sm'
-                                  : 'bg-[#2B0C59]/95 border border-[#FDE68A]/45 text-white rounded-bl-sm'
-                              }`}
+                              key={m.id}
+                              className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
                             >
-                              {m.imageUrl && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setPreviewLightboxUrl(sanitizeUrl(m.imageUrl))
-                                  }
-                                  className="block cursor-pointer"
-                                >
-                                  <ResilientImage
-                                    src={sanitizeUrl(m.imageUrl)}
-                                    alt="Attachment"
-                                    fallbackLabel="Chat Image"
-                                    className="max-h-56 rounded-xl object-contain"
-                                  />
-                                </button>
-                              )}
-                              {m.text && (
-                                <p className="break-words whitespace-pre-line">{m.text}</p>
-                              )}
+                              <span
+                                className={`text-[10px] font-bold mb-0.5 px-1 ${
+                                  isMine ? 'text-[#FDE68A]' : 'text-purple-200'
+                                }`}
+                              >
+                                {isMine ? 'Malika Team (You)' : selectedUser?.name || 'User'}
+                              </span>
+                              <div
+                                className={`max-w-[82%] sm:max-w-[70%] rounded-2xl px-3.5 py-2.5 text-xs sm:text-sm space-y-2 shadow-md ${
+                                  isMine
+                                    ? 'royal-btn-glow text-white rounded-br-none border border-[#FDE68A]/40'
+                                    : 'bg-[#2B0C59]/95 border border-[#FDE68A]/45 text-white rounded-bl-none'
+                                }`}
+                              >
+                                {m.imageUrl && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setPreviewLightboxUrl(sanitizeUrl(m.imageUrl))
+                                    }
+                                    className="block cursor-pointer"
+                                  >
+                                    <ResilientImage
+                                      src={sanitizeUrl(m.imageUrl)}
+                                      alt="Attachment"
+                                      fallbackLabel="Chat Image"
+                                      className="max-h-56 rounded-xl object-contain"
+                                    />
+                                  </button>
+                                )}
+                                {m.text && (
+                                  <p className="break-words whitespace-pre-line">{m.text}</p>
+                                )}
+                              </div>
+                              <span className="text-[10px] text-purple-300/80 mt-1 tabular-nums">
+                                {new Date(m.createdAt).toLocaleTimeString([], {
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })}
+                              </span>
                             </div>
-                            <span className="text-[10px] text-purple-300/80 mt-1 tabular-nums">
-                              {new Date(m.createdAt).toLocaleTimeString([], {
-                                hour: '2-digit',
-                                minute: '2-digit',
-                              })}
-                            </span>
-                          </div>
-                        );
-                      })
+                          );
+                        })
+                      )}
+                    </div>
+
+                    {showAdminJumpBottom && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!adminChatScrollRef.current) return;
+                          adminChatScrollRef.current.scrollTo({
+                            top: adminChatScrollRef.current.scrollHeight,
+                            behavior: 'smooth',
+                          });
+                          isAdminNearBottomRef.current = true;
+                          setShowAdminJumpBottom(false);
+                        }}
+                        className="absolute bottom-3 right-3 px-3 py-1.5 rounded-full royal-btn-gold text-[11px] font-extrabold shadow-lg cursor-pointer flex items-center gap-1 whitespace-nowrap"
+                      >
+                        <span>↓</span>
+                        <span>Latest</span>
+                      </button>
                     )}
                   </div>
 
@@ -3623,7 +3604,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     <button
                       type="submit"
                       disabled={!chatInput.trim()}
-                      className="h-10 px-4 rounded-xl royal-btn-gold flex items-center justify-center gap-1.5 font-extrabold text-xs disabled:opacity-50 cursor-pointer shrink-0"
+                      className="h-10 px-4 rounded-xl royal-btn-gold flex items-center justify-center gap-1.5 font-extrabold text-xs disabled:opacity-50 cursor-pointer shrink-0 whitespace-nowrap"
                       aria-label="Send reply"
                     >
                       <span>Send</span>

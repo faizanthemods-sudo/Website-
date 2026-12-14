@@ -11,7 +11,6 @@ import {
   resolveReferral,
 } from '../controllers/authController';
 import {
-  confirmHumanChat,
   createDeposit,
   createPlan,
   createPromo,
@@ -41,7 +40,6 @@ import {
   reviewWithdrawal,
   sendChatMessage,
   togglePromo,
-  toggleThreadAi,
   updateAdminSettings,
   updateAdminUser,
   updatePlan,
@@ -85,8 +83,6 @@ router.post(
 
 // Support Live Chat
 router.post('/chat/send', requireAuth, sendChatMessage);
-router.post('/chat/confirm-human', requireAuth, confirmHumanChat);
-router.patch('/chat/threads/:threadUserId/ai-toggle', requireAuth, requireAdmin, toggleThreadAi);
 router.get('/chat/messages', requireAuth, getChatMessages);
 router.post('/chat/read', requireAuth, markChatThreadRead);
 

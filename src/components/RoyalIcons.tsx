@@ -904,29 +904,23 @@ export const PaymentMethodBrandIcon: React.FC<PaymentMethodBrandIconProps> = ({
   );
 };
 
-export const GiftRainOverlay: React.FC<{ enabled: boolean; percent: number }> = ({ enabled, percent }) => {
+export const GiftRainOverlay: React.FC<{ enabled: boolean; percent: number }> = ({ enabled }) => {
   if (!enabled) return null;
 
-  const drops = Array.from({ length: 14 });
+  const drops = Array.from({ length: 12 });
 
   return (
-    <div className="fixed inset-0 pointer-events-none z-[45] overflow-hidden">
-      {/* Top Banner Notice cleanly below header */}
-      <div className="absolute top-16 left-1/2 -translate-x-1/2 px-3.5 py-1 rounded-full bg-gradient-to-r from-amber-500 to-yellow-400 text-[#1E0B36] font-display font-black text-[11px] shadow-[0_4px_18px_rgba(253,230,138,0.65)] flex items-center gap-1.5 whitespace-nowrap">
-        <span>🎁</span>
-        <span>FESTIVAL OFFER: {percent}% OFF ALL PLANS!</span>
-      </div>
-
+    <div aria-hidden="true" className="fixed inset-0 pointer-events-none z-[35] overflow-hidden">
       {drops.map((_, i) => {
-        const left = `${(i * 7.2) % 96}%`;
-        const duration = `${4.5 + (i % 4) * 1.1}s`;
-        const delay = `${(i * 0.45) % 4}s`;
-        const symbol = i % 3 === 0 ? '🎁' : i % 3 === 1 ? '⭐' : '💰';
+        const left = `${(i * 8.3 + 2) % 95}%`;
+        const duration = `${5.5 + (i % 4) * 1.2}s`;
+        const delay = `${(i * 0.55) % 4.5}s`;
+        const symbol = i % 3 === 0 ? '🎁' : i % 3 === 1 ? '✨' : '⭐';
 
         return (
           <div
             key={i}
-            className="absolute top-0 text-lg sm:text-xl gift-fall-item"
+            className="absolute top-0 text-base sm:text-lg opacity-70 gift-fall-item"
             style={{
               left,
               animationDuration: duration,

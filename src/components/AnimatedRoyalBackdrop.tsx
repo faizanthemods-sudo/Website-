@@ -21,11 +21,11 @@ export const AnimatedRoyalBackdrop: React.FC<AnimatedRoyalBackdropProps> = ({
       className="fixed inset-0 z-0 overflow-hidden pointer-events-none select-none"
       style={{ contain: 'strict', transform: 'translate3d(0, 0, 0)' }}
     >
-      {/* Unified Canvas: Celebratory Emerald-Crimson-Gold when Offer is ON, Deep Amethyst when OFF */}
+      {/* Unified Canvas: Celebratory Emerald-Gold-Ruby when Offer is ON, Deep Amethyst when OFF */}
       <div
         className={`absolute inset-0 transition-colors duration-500 ${
           discountEnabled
-            ? 'bg-gradient-to-br from-[#06241D] via-[#0F392E] to-[#23091F]'
+            ? 'bg-gradient-to-br from-[#031F18] via-[#07362B] to-[#23061B]'
             : 'bg-gradient-to-br from-[#1B0738] via-[#2D0E5C] to-[#1D063B]'
         }`}
       />
@@ -47,8 +47,8 @@ export const AnimatedRoyalBackdrop: React.FC<AnimatedRoyalBackdropProps> = ({
         style={{
           background: discountEnabled
             ? isUltra
-              ? 'radial-gradient(circle at 80% 15%, rgba(251, 191, 36, 0.22) 0%, transparent 46%), radial-gradient(circle at 18% 78%, rgba(16, 185, 129, 0.25) 0%, transparent 48%), radial-gradient(circle at 55% 45%, rgba(244, 63, 94, 0.14) 0%, transparent 50%)'
-              : 'radial-gradient(circle at 80% 15%, rgba(251, 191, 36, 0.16) 0%, transparent 44%), radial-gradient(circle at 18% 78%, rgba(16, 185, 129, 0.16) 0%, transparent 44%)'
+              ? 'radial-gradient(circle at 82% 12%, rgba(253, 224, 71, 0.25) 0%, transparent 48%), radial-gradient(circle at 16% 78%, rgba(16, 185, 129, 0.28) 0%, transparent 50%), radial-gradient(circle at 52% 42%, rgba(225, 29, 72, 0.16) 0%, transparent 52%)'
+              : 'radial-gradient(circle at 82% 12%, rgba(253, 224, 71, 0.18) 0%, transparent 45%), radial-gradient(circle at 16% 78%, rgba(16, 185, 129, 0.18) 0%, transparent 45%)'
             : isUltra
             ? 'radial-gradient(circle at 82% 14%, rgba(245, 158, 11, 0.16) 0%, transparent 45%), radial-gradient(circle at 18% 82%, rgba(168, 85, 247, 0.22) 0%, transparent 48%)'
             : 'radial-gradient(circle at 82% 14%, rgba(245, 158, 11, 0.1) 0%, transparent 42%)',
@@ -59,7 +59,7 @@ export const AnimatedRoyalBackdrop: React.FC<AnimatedRoyalBackdropProps> = ({
       <div
         className={`absolute inset-0 ${
           discountEnabled
-            ? 'bg-gradient-to-b from-[#06221B]/35 via-[#0B2D24]/25 to-[#051813]/65'
+            ? 'bg-gradient-to-b from-[#031B15]/40 via-[#072B22]/25 to-[#041410]/70'
             : 'bg-gradient-to-b from-[#1E083D]/35 via-[#2B0C57]/30 to-[#180533]/60'
         }`}
       />

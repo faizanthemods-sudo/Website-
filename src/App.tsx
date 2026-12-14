@@ -499,7 +499,7 @@ export default function App() {
       const nextQueue = prev.chatRelayQueue.map((m) => {
         if (
           m.threadUserId === threadUserId &&
-          (m.senderRole === 'admin' || m.senderRole === 'ai') &&
+          m.senderRole === 'admin' &&
           !m.seenByRecipient
         ) {
           changed = true;

@@ -46,7 +46,10 @@ function computeCycleProgressPercent(targetIso: string, nowMs: number): number {
 }
 
 /* Isolated 1s timer component so only the clock ticks without re-rendering the whole dashboard */
-const ActivePlanCompactCard: React.FC<{ up: UserPlan }> = ({ up }) => {
+const ActivePlanCompactCard: React.FC<{ up: UserPlan; isOfferTheme?: boolean }> = ({
+  up,
+  isOfferTheme = false,
+}) => {
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
@@ -58,10 +61,22 @@ const ActivePlanCompactCard: React.FC<{ up: UserPlan }> = ({ up }) => {
   const earnedSoFar = up.dailyProfit * up.totalCyclesPaid;
 
   return (
-    <div className="rounded-2xl border border-[#FDE68A]/45 bg-gradient-to-br from-[#2A0A58] via-[#1C063D] to-[#14042D] p-3.5 space-y-2.5 shadow-lg">
+    <div
+      className={`rounded-2xl border p-3.5 space-y-2.5 shadow-lg ${
+        isOfferTheme
+          ? 'border-[#FDE047]/45 bg-gradient-to-br from-[#0A4032] via-[#062921] to-[#23081C]'
+          : 'border-[#FDE68A]/45 bg-gradient-to-br from-[#2A0A58] via-[#1C063D] to-[#14042D]'
+      }`}
+    >
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-9 h-9 rounded-xl bg-[#14042D] border border-[#FDE68A]/40 flex items-center justify-center shrink-0">
+          <div
+            className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${
+              isOfferTheme
+                ? 'bg-[#041D17] border-[#FDE047]/45'
+                : 'bg-[#14042D] border-[#FDE68A]/40'
+            }`}
+          >
             <DashPngIcon name="reactor" alt={up.planName} className="w-7 h-7" />
           </div>
           <div className="min-w-0">
@@ -78,15 +93,31 @@ const ActivePlanCompactCard: React.FC<{ up: UserPlan }> = ({ up }) => {
         </span>
       </div>
 
-      <div className="h-1.5 w-full rounded-full bg-[#13032B] overflow-hidden border border-[#FDE68A]/20">
+      <div
+        className={`h-1.5 w-full rounded-full overflow-hidden border ${
+          isOfferTheme
+            ? 'bg-[#031A14] border-[#FDE047]/25'
+            : 'bg-[#13032B] border-[#FDE68A]/20'
+        }`}
+      >
         <div
           style={{ width: `${Math.max(5, progressPct)}%` }}
-          className="h-full rounded-full bg-gradient-to-r from-[#9333EA] via-[#F59E0B] to-[#FEF3C7]"
+          className={`h-full rounded-full ${
+            isOfferTheme
+              ? 'bg-gradient-to-r from-emerald-500 via-[#FDE047] to-rose-400'
+              : 'bg-gradient-to-r from-[#9333EA] via-[#F59E0B] to-[#FEF3C7]'
+          }`}
         />
       </div>
 
       <div className="flex items-center justify-between gap-2 pt-1 text-xs">
-        <div className="flex items-center gap-2 bg-[#14042D]/90 border border-[#FDE68A]/25 rounded-lg px-2.5 py-1">
+        <div
+          className={`flex items-center gap-2 border rounded-lg px-2.5 py-1 ${
+            isOfferTheme
+              ? 'bg-[#041D17]/95 border-[#FDE047]/30'
+              : 'bg-[#14042D]/90 border-[#FDE68A]/25'
+          }`}
+        >
           <span className="text-[10px] text-purple-200/80">Next Income:</span>
           <span className="font-mono font-bold text-sm text-white tabular-nums">
             {formatCountdown(up.nextPayoutAt, nowMs)}
@@ -128,7 +159,27 @@ const DashboardNoticeModal: React.FC<DashboardNoticeModalProps> = ({
     1,
     Math.round(minPlanPrice * (1 - discountPct / 100))
   );
-  const activeWithdrawCount = db.paymentMethods.filter((m) => m.isAvailable).length;
+  const activeMethodNames = db.paymentMethods
+    .filter((m) => m.isAvailable)
+    .map((m) => m.name.trim())
+    .filter(Boolean);
+  const gatewayText =
+    activeMethodNames.length > 0
+      ? activeMethodNames.slice(0, 3).join(' · ')
+      : 'JazzCash · EasyPaisa';
+  const channelUrl = sanitizeUrl(db.settings.whatsappChannelUrl);
+
+  const handleOpenChannel = () => {
+    if (channelUrl) {
+      window.open(channelUrl, '_blank', 'noopener,noreferrer');
+    } else {
+      showToast({
+        type: 'info',
+        title: 'WhatsApp Channel',
+        message: 'Official WhatsApp channel link will be updated soon.',
+      });
+    }
+  };
 
   return createPortal(
     <div
@@ -140,38 +191,34 @@ const DashboardNoticeModal: React.FC<DashboardNoticeModalProps> = ({
         aria-modal="true"
         aria-label={isOffer ? 'Special Plan Discount Offer' : 'Platform Official Notice'}
         onClick={(e) => e.stopPropagation()}
-        className={`w-full max-w-md rounded-3xl overflow-hidden shadow-2xl border-2 page-enter ${
+        className={`w-full max-w-[420px] max-h-[90vh] overflow-y-auto rounded-3xl shadow-2xl border-2 page-enter ${
           isOffer
-            ? 'border-[#FDE047] bg-gradient-to-br from-[#08392D] via-[#0B2D24] to-[#2B0920]'
-            : 'border-[#FDE68A]/70 bg-gradient-to-br from-[#2B0954] via-[#1C063B] to-[#130329]'
+            ? 'border-[#FDE047] bg-gradient-to-b from-[#0A3B2E] via-[#0B2620] to-[#23071B]'
+            : 'border-[#FDE68A]/75 bg-gradient-to-b from-[#2A0852] via-[#1B0539] to-[#110225]'
         }`}
       >
-        {/* Top Banner */}
+        {/* Crisp Header */}
         <div
-          className={`px-5 py-4 flex items-start justify-between gap-3 border-b ${
+          className={`px-4 py-3.5 flex items-center justify-between gap-3 border-b ${
             isOffer
-              ? 'bg-gradient-to-r from-rose-700/90 via-amber-500/90 to-emerald-700/90 border-[#FEF08A]/50 text-[#12041C]'
-              : 'bg-gradient-to-r from-[#4C1D95]/90 via-[#6D28D9]/80 to-[#B45309]/80 border-[#FDE68A]/30 text-white'
+              ? 'bg-gradient-to-r from-rose-700/95 via-amber-500/95 to-emerald-700/95 border-[#FEF08A]/50 text-[#12041C]'
+              : 'bg-gradient-to-r from-[#4C1D95]/95 via-[#6D28D9]/85 to-[#B45309]/85 border-[#FDE68A]/35 text-white'
           }`}
         >
           <div className="flex items-center gap-3 min-w-0">
-            <span className="w-11 h-11 rounded-2xl bg-black/25 border border-white/30 flex items-center justify-center shrink-0 text-2xl">
+            <span className="w-10 h-10 rounded-2xl bg-black/25 border border-white/30 flex items-center justify-center shrink-0 text-xl">
               {isOffer ? '🎉' : '📢'}
             </span>
             <div className="min-w-0">
-              <span
-                className={`inline-block text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full mb-1 ${
-                  isOffer
-                    ? 'bg-[#12041C] text-[#FDE047]'
-                    : 'bg-[#FDE68A] text-[#1E073B]'
+              <p
+                className={`text-[10px] font-black uppercase tracking-wider leading-tight truncate ${
+                  isOffer ? 'text-[#12041C]/85' : 'text-[#FDE68A]'
                 }`}
               >
-                {isOffer ? `Limited Time · ${discountPct}% OFF Live` : 'Official Platform Notice'}
-              </span>
-              <h3 className="font-display text-base sm:text-lg font-extrabold leading-tight truncate">
-                {isOffer
-                  ? `Special ${discountPct}% Plan Offer!`
-                  : `${db.settings.platformName} Updates`}
+                {isOffer ? `Festival Offer · ${discountPct}% OFF` : 'Official Platform Notice'}
+              </p>
+              <h3 className="font-display text-base sm:text-lg font-extrabold leading-snug truncate">
+                {isOffer ? `Save ${discountPct}% on All Plans` : db.settings.platformName}
               </h3>
             </div>
           </div>
@@ -180,102 +227,117 @@ const DashboardNoticeModal: React.FC<DashboardNoticeModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close notification"
-            className={`w-8 h-8 rounded-full flex items-center justify-center font-bold text-sm cursor-pointer shrink-0 transition-colors ${
-              isOffer
-                ? 'bg-black/25 hover:bg-black/40 text-white'
-                : 'bg-white/15 hover:bg-white/25 text-white'
-            }`}
+            className="w-9 h-9 rounded-full bg-black/25 hover:bg-black/40 border border-white/25 text-white flex items-center justify-center font-bold text-sm cursor-pointer shrink-0 transition-colors"
           >
             ✕
           </button>
         </div>
 
-        {/* Body Content Synced with Live Platform Settings */}
-        <div className="p-4 sm:p-5 space-y-3.5 text-white">
+        {/* Body Content */}
+        <div className="p-4 space-y-3 text-white">
           {isOffer ? (
-            <div className="rounded-2xl bg-gradient-to-r from-rose-950/75 via-emerald-950/75 to-amber-950/70 border border-[#FDE047]/60 p-3.5 text-center space-y-1">
-              <p className="text-xs font-bold text-[#FDE047] uppercase tracking-wider">
-                🎊 Celebration Discount Active Now
+            <div className="rounded-2xl bg-black/35 border border-[#FDE047]/65 p-3.5 text-center space-y-1.5">
+              <p className="text-[11px] font-extrabold uppercase tracking-wider text-[#FDE047]">
+                Celebration Offer Active Now
               </p>
-              <p className="text-sm sm:text-base font-extrabold text-white">
-                Save <span className="text-[#FDE047]">{discountPct}% OFF</span> on all{' '}
-                {activePlans.length} Investment Plans!
+              <p className="text-sm sm:text-base font-extrabold text-white leading-snug">
+                Flat <span className="text-[#FDE047] whitespace-nowrap">{discountPct}% OFF</span> on all{' '}
+                <span className="whitespace-nowrap">{activePlans.length} Plans</span>
               </p>
-              <p className="text-xs text-emerald-200 tabular-nums">
-                Starter Plan now{' '}
-                <span className="line-through text-rose-300/85 mr-1">
+              <div className="flex items-center justify-center flex-wrap gap-x-2 gap-y-0.5 text-xs text-emerald-200 tabular-nums">
+                <span>Starter Plan:</span>
+                <span className="line-through text-rose-300/85 whitespace-nowrap">
                   Rs. {minPlanPrice.toLocaleString()}
                 </span>
-                <span className="font-mono font-extrabold text-[#FDE047] text-sm">
+                <span className="font-mono font-extrabold text-[#FDE047] text-sm whitespace-nowrap">
                   Rs. {discountedStartPrice.toLocaleString()}
-                </span>{' '}
-                with instant first profit!
-              </p>
+                </span>
+              </div>
             </div>
           ) : (
-            <p className="text-xs sm:text-sm text-purple-100/95 leading-relaxed">
-              Welcome to <strong className="text-[#FDE68A]">{db.settings.platformName}</strong>.
-              Invest in any verified plan to receive your{' '}
-              <strong className="text-emerald-300">instant first profit</strong> immediately and
-              automated payouts every 24 hours.
-            </p>
+            <div className="rounded-2xl bg-black/25 border border-[#FDE68A]/20 px-3.5 py-3">
+              <p className="text-xs sm:text-[13px] text-purple-100/95 leading-relaxed">
+                Activate any verified plan to receive your{' '}
+                <strong className="text-emerald-300">instant first profit</strong> right away and
+                automated daily payouts every 24 hours.
+              </p>
+            </div>
           )}
 
-          {/* Live Platform Rules & Figures Grid */}
-          <div className="grid grid-cols-2 gap-2 text-xs">
-            <div className="rounded-xl bg-black/30 border border-[#FDE68A]/25 px-3 py-2">
-              <p className="text-[10.5px] text-purple-200/80">Welcome Bonus</p>
-              <p className="font-mono font-bold text-sm text-[#FDE68A] tabular-nums">
+          {/* Clean 2x2 Summary Grid */}
+          <div className="grid grid-cols-2 gap-2">
+            <div className="rounded-xl bg-black/30 border border-[#FDE68A]/25 px-3 py-2 min-w-0">
+              <p className="text-[10.5px] text-purple-200/80 whitespace-nowrap truncate">
+                Welcome Bonus
+              </p>
+              <p className="font-mono font-bold text-sm text-[#FDE68A] tabular-nums whitespace-nowrap">
                 Rs. {db.settings.registrationBonus.toLocaleString()}
               </p>
             </div>
 
-            <div className="rounded-xl bg-black/30 border border-emerald-400/30 px-3 py-2">
-              <p className="text-[10.5px] text-purple-200/80">WhatsApp Free Reward</p>
-              <p className="font-mono font-bold text-sm text-emerald-300 tabular-nums">
+            <div className="rounded-xl bg-black/30 border border-emerald-400/30 px-3 py-2 min-w-0">
+              <p className="text-[10.5px] text-purple-200/80 whitespace-nowrap truncate">
+                WhatsApp Bonus
+              </p>
+              <p className="font-mono font-bold text-sm text-emerald-300 tabular-nums whitespace-nowrap">
                 Rs. {db.settings.whatsappRewardAmount.toLocaleString()}
               </p>
             </div>
 
-            <div className="rounded-xl bg-black/30 border border-[#FDE68A]/25 px-3 py-2">
-              <p className="text-[10.5px] text-purple-200/80">Min Deposit</p>
-              <p className="font-mono font-bold text-sm text-white tabular-nums">
+            <div className="rounded-xl bg-black/30 border border-[#FDE68A]/25 px-3 py-2 min-w-0">
+              <p className="text-[10.5px] text-purple-200/80 whitespace-nowrap truncate">
+                Min Deposit
+              </p>
+              <p className="font-mono font-bold text-sm text-white tabular-nums whitespace-nowrap">
                 Rs. {db.settings.minDeposit.toLocaleString()}
               </p>
             </div>
 
-            <div className="rounded-xl bg-black/30 border border-[#FDE68A]/25 px-3 py-2">
-              <p className="text-[10.5px] text-purple-200/80">Min Withdrawal</p>
-              <p className="font-mono font-bold text-sm text-white tabular-nums">
+            <div className="rounded-xl bg-black/30 border border-[#FDE68A]/25 px-3 py-2 min-w-0">
+              <p className="text-[10.5px] text-purple-200/80 whitespace-nowrap truncate">
+                Min Withdraw
+              </p>
+              <p className="font-mono font-bold text-sm text-white tabular-nums whitespace-nowrap">
                 Rs. {db.settings.minWithdrawal.toLocaleString()}
               </p>
             </div>
           </div>
 
-          <div className="rounded-xl bg-black/25 border border-[#FDE68A]/25 px-3.5 py-2.5 space-y-1 text-xs">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-purple-200/85">3-Level Team Commission:</span>
-              <span className="font-mono font-bold text-[#FDE68A] tabular-nums">
+          {/* Hairline Key-Value Summary Rows (Zero Awkward Wrapping) */}
+          <div className="rounded-xl bg-black/25 border border-[#FDE68A]/20 divide-y divide-white/10 text-xs">
+            <div className="flex items-center justify-between gap-3 px-3 py-2">
+              <span className="text-purple-200/85 whitespace-nowrap shrink-0">Team Bonus</span>
+              <span className="font-mono font-bold text-[#FDE68A] tabular-nums whitespace-nowrap">
                 L1 {db.settings.level1Percent}% · L2 {db.settings.level2Percent}% · L3{' '}
                 {db.settings.level3Percent}%
               </span>
             </div>
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-purple-200/85">Withdrawal Gateways:</span>
-              <span className="font-semibold text-emerald-300 tabular-nums">
-                {activeWithdrawCount > 0 ? `${activeWithdrawCount} Active Methods` : 'Instant Admin Payouts'}
+            <div className="flex items-center justify-between gap-3 px-3 py-2">
+              <span className="text-purple-200/85 whitespace-nowrap shrink-0">Gateways</span>
+              <span className="font-semibold text-emerald-300 truncate text-right">
+                {gatewayText}
               </span>
             </div>
           </div>
 
-          {/* Actions */}
-          <div className="grid grid-cols-2 gap-2.5 pt-1">
+          {/* Official WhatsApp Channel Button */}
+          <button
+            type="button"
+            onClick={handleOpenChannel}
+            className="w-full min-h-[44px] py-2.5 px-3.5 rounded-xl bg-gradient-to-r from-emerald-600 to-green-600 hover:from-emerald-500 hover:to-green-500 border border-emerald-300/60 text-white text-xs font-extrabold flex items-center justify-center gap-2 cursor-pointer shadow-lg transition-all active:scale-[0.99] whitespace-nowrap"
+          >
+            <RoyalSvg kind="whatsapp" className="w-4 h-4 shrink-0" />
+            <span>Join Official WhatsApp Channel</span>
+          </button>
+
+          {/* Primary Actions */}
+          <div className="grid grid-cols-2 gap-2.5">
             <button
               type="button"
               onClick={onClose}
-              className="py-2.5 px-3 rounded-xl bg-white/10 hover:bg-white/15 border border-white/20 text-xs font-bold text-white cursor-pointer transition-colors"
+              className="min-h-[44px] py-2.5 px-3 rounded-xl bg-white/10 hover:bg-white/15 border border-white/20 text-xs font-bold text-white cursor-pointer transition-colors whitespace-nowrap"
             >
-              Got It
+              Close
             </button>
             <button
               type="button"
@@ -283,9 +345,9 @@ const DashboardNoticeModal: React.FC<DashboardNoticeModalProps> = ({
                 onClose();
                 onGoToPlans();
               }}
-              className="py-2.5 px-3 rounded-xl royal-btn-gold text-xs font-extrabold cursor-pointer shadow-lg"
+              className="min-h-[44px] py-2.5 px-3 rounded-xl royal-btn-gold text-xs font-extrabold cursor-pointer shadow-lg whitespace-nowrap"
             >
-              {isOffer ? `Claim ${discountPct}% OFF →` : 'Explore Plans →'}
+              {isOffer ? `Claim ${discountPct}% OFF` : 'Explore Plans'}
             </button>
           </div>
         </div>
@@ -319,10 +381,20 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
     return () => window.clearTimeout(timer);
   }, []);
 
+  const isOfferTheme = Boolean(db.settings.discountEnabled);
+  const discountPct = db.settings.discountPercent || 10;
   const activePlans = db.userPlans.filter(
     (up) => up.userId === currentUser.id && up.status === 'active'
   );
   const totalDailyOutput = activePlans.reduce((sum, up) => sum + up.dailyProfit, 0);
+  const catalogActivePlans = db.plans.filter((p) => p.isActive);
+  const maxCatalogSavings = catalogActivePlans.length
+    ? Math.max(
+        ...catalogActivePlans.map((p) =>
+          Math.max(0, p.price - Math.max(1, Math.round(p.price * (1 - discountPct / 100))))
+        )
+      )
+    : 0;
   const downline = getTeamDownline(db, currentUser);
   const totalTeamMembers =
     downline.level1.length + downline.level2.length + downline.level3.length;
@@ -501,41 +573,41 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
       />
 
       {/* Festive Discount Hero Highlight Banner when Plan Discount Offer is ON */}
-      {db.settings.discountEnabled && (
+      {isOfferTheme && (
         <button
           type="button"
           onClick={() => onNavigate('plans')}
-          className="w-full rounded-2xl p-3.5 sm:p-4 bg-gradient-to-r from-rose-700/95 via-amber-500/95 to-emerald-700/95 border border-[#FEF08A] shadow-xl flex items-center justify-between gap-3 text-left cursor-pointer hover:brightness-105 transition"
+          className="w-full rounded-2xl p-3.5 sm:p-4 bg-gradient-to-r from-[#9F1239] via-[#E11D48] to-[#D97706] border border-[#FDE047]/85 shadow-[0_10px_26px_-8px_rgba(225,29,72,0.65)] flex items-center justify-between gap-3 text-left cursor-pointer hover:brightness-105 transition"
         >
           <div className="flex items-center gap-3 min-w-0">
-            <span className="w-10 h-10 rounded-xl bg-[#14051F]/25 border border-white/30 flex items-center justify-center text-xl shrink-0">
+            <span className="w-10 h-10 rounded-xl bg-black/25 border border-[#FDE047]/45 flex items-center justify-center text-xl shrink-0">
               🎊
             </span>
             <div className="min-w-0">
-              <p className="text-[11px] font-black uppercase tracking-wider text-[#14051F]">
-                Special Celebration Offer Live!
+              <p className="text-[10.5px] font-black uppercase tracking-wider text-[#FEF08A] truncate">
+                Festival Offer Active · Limited Time
               </p>
-              <p className="font-display text-sm sm:text-base font-extrabold text-[#14051F] truncate">
-                Enjoy {db.settings.discountPercent || 10}% OFF on Every Investment Plan Today!
+              <p className="font-display text-sm sm:text-base font-extrabold text-white truncate">
+                Save {discountPct}% OFF · Up to Rs. {maxCatalogSavings.toLocaleString()} Off Plans
               </p>
             </div>
           </div>
-          <span className="px-3 py-1.5 rounded-xl bg-[#14051F] text-[#FDE047] text-xs font-extrabold whitespace-nowrap shrink-0">
-            Claim Offer →
+          <span className="px-3 py-2 rounded-xl bg-[#FDE047] text-[#1A0415] text-xs font-extrabold whitespace-nowrap shrink-0 shadow-md">
+            Claim →
           </span>
         </button>
       )}
 
       {/* 1. Compact Royal Wealth Hero Card (No Welcome Card Above) */}
       <section
-        className={`neon-border-wrap shadow-xl shadow-[#0D0221]/80 ${
-          screenPrefs.neonBorders ? '' : 'neon-border-static'
-        }`}
+        className={`neon-border-wrap shadow-xl ${
+          isOfferTheme ? 'shadow-[#041914]/90' : 'shadow-[#0D0221]/80'
+        } ${screenPrefs.neonBorders ? '' : 'neon-border-static'}`}
       >
         <div
           className={`neon-border-inner p-4 sm:p-6 text-white relative overflow-hidden ${
-            db.settings.discountEnabled
-              ? 'bg-gradient-to-br from-[#0B4637] via-[#0F5240] to-[#3B0D2B]'
+            isOfferTheme
+              ? 'bg-gradient-to-br from-[#0A4234] via-[#072E25] to-[#2B081D]'
               : 'bg-gradient-to-br from-[#3D0D74] via-[#4A1285] to-[#1F0640]'
           }`}
         >
@@ -585,7 +657,11 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
               <button
                 type="button"
                 onClick={() => onNavigate('plans')}
-                className="royal-sheen-btn px-2.5 sm:px-4 py-2.5 rounded-2xl bg-gradient-to-br from-[#5B21B6] via-[#7E22CE] to-[#4C1D95] border border-[#FDE68A]/75 shadow-lg flex items-center gap-2 cursor-pointer min-w-0 min-h-[54px]"
+                className={`royal-sheen-btn px-2.5 sm:px-4 py-2.5 rounded-2xl border shadow-lg flex items-center gap-2 cursor-pointer min-w-0 min-h-[54px] ${
+                  isOfferTheme
+                    ? 'bg-gradient-to-br from-[#9F1239] via-[#E11D48] to-[#B45309] border-[#FEF08A]/85'
+                    : 'bg-gradient-to-br from-[#5B21B6] via-[#7E22CE] to-[#4C1D95] border-[#FDE68A]/75'
+                }`}
               >
                 <DashPngIcon
                   name="recharge"
@@ -594,10 +670,10 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
                 />
                 <div className="text-left min-w-0 flex-1">
                   <span className="block text-xs sm:text-sm font-bold leading-tight text-white truncate">
-                    Recharge
+                    {isOfferTheme ? `Plans -${discountPct}%` : 'Recharge'}
                   </span>
                   <span className="block text-[10px] font-semibold text-[#FDE68A] truncate">
-                    Buy Plans
+                    {isOfferTheme ? 'Offer Active' : 'Buy Plans'}
                   </span>
                 </div>
               </button>
@@ -627,25 +703,49 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
 
           {/* Compact 4-Stat Grid */}
           <div className="relative z-10 grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-2.5 mt-4 pt-3.5 border-t border-[#FDE68A]/20">
-            <div className="rounded-xl bg-[#170533]/90 border border-[#FDE68A]/25 px-2.5 sm:px-3 py-2 min-w-0">
+            <div
+              className={`rounded-xl border px-2.5 sm:px-3 py-2 min-w-0 ${
+                isOfferTheme
+                  ? 'bg-[#042019]/90 border-[#FDE047]/30'
+                  : 'bg-[#170533]/90 border-[#FDE68A]/25'
+              }`}
+            >
               <p className="text-[10.5px] sm:text-[11px] text-[#E9D5FF] truncate">Total Invested</p>
               <p className="font-mono font-bold text-[13px] sm:text-base text-white tabular-nums truncate">
                 {isBalanceSyncing ? '---' : `Rs. ${currentUser.totalInvested.toLocaleString()}`}
               </p>
             </div>
-            <div className="rounded-xl bg-[#170533]/90 border border-[#FDE68A]/35 px-2.5 sm:px-3 py-2 min-w-0">
+            <div
+              className={`rounded-xl border px-2.5 sm:px-3 py-2 min-w-0 ${
+                isOfferTheme
+                  ? 'bg-[#042019]/90 border-[#FDE047]/45'
+                  : 'bg-[#170533]/90 border-[#FDE68A]/35'
+              }`}
+            >
               <p className="text-[10.5px] sm:text-[11px] text-[#E9D5FF] truncate">Total Earned</p>
               <p className="font-mono font-bold text-[13px] sm:text-base text-[#FDE68A] tabular-nums truncate">
                 {isBalanceSyncing ? '---' : `Rs. ${currentUser.totalEarned.toLocaleString()}`}
               </p>
             </div>
-            <div className="rounded-xl bg-[#170533]/90 border border-[#FDE68A]/25 px-2.5 sm:px-3 py-2 min-w-0">
+            <div
+              className={`rounded-xl border px-2.5 sm:px-3 py-2 min-w-0 ${
+                isOfferTheme
+                  ? 'bg-[#042019]/90 border-[#FDE047]/30'
+                  : 'bg-[#170533]/90 border-[#FDE68A]/25'
+              }`}
+            >
               <p className="text-[10.5px] sm:text-[11px] text-[#E9D5FF] truncate">Team Commission</p>
               <p className="font-mono font-bold text-[13px] sm:text-base text-white tabular-nums truncate">
                 {isBalanceSyncing ? '---' : `Rs. ${currentUser.referralCommissionEarned.toLocaleString()}`}
               </p>
             </div>
-            <div className="rounded-xl bg-[#170533]/90 border border-emerald-400/30 px-2.5 sm:px-3 py-2 min-w-0">
+            <div
+              className={`rounded-xl border px-2.5 sm:px-3 py-2 min-w-0 ${
+                isOfferTheme
+                  ? 'bg-[#042019]/90 border-emerald-400/40'
+                  : 'bg-[#170533]/90 border-emerald-400/30'
+              }`}
+            >
               <p className="text-[10.5px] sm:text-[11px] text-[#E9D5FF] truncate">Total Withdrawn</p>
               <p className="font-mono font-bold text-[13px] sm:text-base text-emerald-300 tabular-nums truncate">
                 {isBalanceSyncing ? '---' : `Rs. ${currentUser.totalWithdrawn.toLocaleString()}`}
@@ -744,9 +844,19 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
               key={opt.id}
               type="button"
               onClick={opt.action}
-              className="group rounded-xl p-2 sm:p-2.5 bg-gradient-to-br from-[#340E6D] to-[#190538] border border-[#FDE68A]/35 hover:border-[#FDE68A] flex items-center gap-2 sm:gap-2.5 text-left transition-colors cursor-pointer min-w-0 min-h-[56px] sm:min-h-[60px] active:scale-[0.98]"
+              className={`group rounded-xl p-2 sm:p-2.5 border flex items-center gap-2 sm:gap-2.5 text-left transition-colors cursor-pointer min-w-0 min-h-[56px] sm:min-h-[60px] active:scale-[0.98] ${
+                isOfferTheme
+                  ? 'bg-gradient-to-br from-[#0A4032] to-[#042019] border-[#FDE047]/40 hover:border-[#FDE047]'
+                  : 'bg-gradient-to-br from-[#340E6D] to-[#190538] border-[#FDE68A]/35 hover:border-[#FDE68A]'
+              }`}
             >
-              <span className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-[#15042F] border border-[#FDE68A]/25 flex items-center justify-center shrink-0">
+              <span
+                className={`w-8 h-8 sm:w-10 sm:h-10 rounded-xl border flex items-center justify-center shrink-0 ${
+                  isOfferTheme
+                    ? 'bg-[#031913] border-[#FDE047]/30'
+                    : 'bg-[#15042F] border-[#FDE68A]/25'
+                }`}
+              >
                 {opt.iconKind === 'dash' ? (
                   <DashPngIcon
                     name={opt.iconName as 'recharge' | 'withdraw' | 'promo' | 'support'}
@@ -802,11 +912,19 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
         </div>
 
         {activePlans.length === 0 ? (
-          <div className="rounded-xl bg-[#180533]/85 border border-[#FDE68A]/25 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div
+            className={`rounded-xl border p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+              isOfferTheme
+                ? 'bg-[#042019]/90 border-[#FDE047]/35'
+                : 'bg-[#180533]/85 border-[#FDE68A]/25'
+            }`}
+          >
             <div className="min-w-0">
               <p className="text-xs sm:text-sm font-bold text-white">No Active Investment Plan</p>
               <p className="text-[11px] text-purple-200/80 mt-0.5">
-                Activate any plan to receive instant first profit and daily withdrawals.
+                {isOfferTheme
+                  ? `Activate any plan now with ${discountPct}% OFF and earn instant first profit.`
+                  : 'Activate any plan to receive instant first profit and daily withdrawals.'}
               </p>
             </div>
             <button
@@ -814,13 +932,13 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
               onClick={() => onNavigate('plans')}
               className="px-4 py-2 rounded-xl royal-btn-gold text-xs font-extrabold cursor-pointer whitespace-nowrap shrink-0"
             >
-              Activate Plan
+              {isOfferTheme ? `Claim ${discountPct}% OFF` : 'Activate Plan'}
             </button>
           </div>
         ) : (
           <div className="grid md:grid-cols-2 gap-3">
             {activePlans.map((up) => (
-              <ActivePlanCompactCard key={up.id} up={up} />
+              <ActivePlanCompactCard key={up.id} up={up} isOfferTheme={isOfferTheme} />
             ))}
           </div>
         )}
@@ -829,7 +947,13 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
       {/* 5. Compact Team Invite Strip */}
       <section className="royal-glow-panel rounded-2xl border border-[#FDE68A]/35 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
-          <div className="w-10 h-10 rounded-xl bg-[#190535] border border-[#FDE68A]/35 flex items-center justify-center shrink-0">
+          <div
+            className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${
+              isOfferTheme
+                ? 'bg-[#042019] border-[#FDE047]/40'
+                : 'bg-[#190535] border-[#FDE68A]/35'
+            }`}
+          >
             <NavPngIcon name="team" alt="Team" active className="w-7 h-7" />
           </div>
           <div className="min-w-0">
