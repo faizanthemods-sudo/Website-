@@ -192,6 +192,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   // Admin Live Chat state (starts on All Chats inbox list)
   const [selectedChatUserId, setSelectedChatUserId] = useState<string>('');
   const [chatSearch, setChatSearch] = useState('');
+  const [chatFilter, setChatFilter] = useState<'all' | 'unread'>('all');
   const [adminArchiveMap, setAdminArchiveMap] = useState<Record<string, ChatMessage[]>>(() =>
     loadAdminChatArchive()
   );
@@ -3264,60 +3265,118 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         </div>
       )}
 
-      {/* 9. REDESIGNED ADMIN LIVE CHAT (Newest Message Always on Top, Human Support Only) */}
-      {section === 'chat' && (
-        <div className="royal-glass-card rounded-3xl overflow-hidden border border-[#FDE68A]/35">
-          {!selectedChatUserId ? (
-            /* Step 1: Unified Inbox List sorted strictly by latest activity */
-            <div className="flex flex-col">
-              <div className="p-4 sm:p-5 border-b border-[#FDE68A]/20 bg-gradient-to-r from-[#230847] via-[#2C0B57] to-[#1D053B] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2.5 flex-wrap">
-                    <h2 className="font-display font-bold text-lg text-[#FDE68A]">
-                      Live Support Inbox ({chatInboxThreads.length})
+      {/* 9. REDESIGNED ADMIN LIVE CHAT (Split-Pane on Desktop, Drill-Down on Mobile, Newest Always on Top) */}
+      {section === 'chat' && (() => {
+        const unreadThreadsCount = chatInboxThreads.filter((t) => t.unreadCount > 0).length;
+        const visibleInboxThreads =
+          chatFilter === 'unread'
+            ? chatInboxThreads.filter((t) => t.unreadCount > 0)
+            : chatInboxThreads;
+        const selectedUser = selectedChatUserId
+          ? db.users.find((u) => u.id === selectedChatUserId)
+          : undefined;
+        const isModBusy = selectedUser ? moderatingUserId === selectedUser.id : false;
+
+        const formatAdminDay = (iso: string): string => {
+          const d = new Date(iso);
+          if (!Number.isFinite(d.getTime())) return 'Recent';
+          const now = new Date();
+          const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+          const targetStart = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+          const diffDays = Math.round((todayStart - targetStart) / 86400000);
+          if (diffDays === 0) return 'Today';
+          if (diffDays === 1) return 'Yesterday';
+          return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+        };
+
+        const quickReplyTemplates = [
+          'Please share your payment screenshot here.',
+          'Your request is being verified, please wait a moment.',
+          'Approved! Please refresh your dashboard.',
+        ];
+
+        return (
+          <div className="royal-glass-card rounded-3xl overflow-hidden border border-[#FDE68A]/35 lg:grid lg:grid-cols-[330px_1fr] lg:h-[76vh] lg:min-h-[540px] lg:max-h-[820px]">
+            {/* Left Pane: Inbox List (Hidden on mobile when a thread is open, always visible on lg:) */}
+            <div
+              className={`${
+                selectedChatUserId ? 'hidden lg:flex' : 'flex'
+              } flex-col lg:border-r border-[#FDE68A]/20 min-h-0 bg-[#14042A]/90`}
+            >
+              <div className="p-4 border-b border-[#FDE68A]/20 bg-gradient-to-r from-[#230847] via-[#2B0B56] to-[#1B0538] space-y-3 shrink-0">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <h2 className="font-display font-bold text-base text-[#FDE68A] truncate">
+                      Support Inbox ({chatInboxThreads.length})
                     </h2>
-                    {unreadChatCount > 0 && (
-                      <span className="px-2.5 py-0.5 rounded-full bg-rose-600 text-white text-[11px] font-mono font-bold tabular-nums">
-                        {unreadChatCount} New
-                      </span>
-                    )}
+                    <p className="text-[11px] text-purple-200/75 truncate">
+                      Newest messages stay on top
+                    </p>
                   </div>
-                  <p className="text-xs text-purple-200/85 mt-0.5">
-                    Latest messages automatically move to the top of the list.
-                  </p>
+
+                  {/* All / Unread Segmented Control */}
+                  <div className="flex items-center p-0.5 rounded-xl bg-black/35 border border-[#FDE68A]/25 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setChatFilter('all')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors whitespace-nowrap ${
+                        chatFilter === 'all'
+                          ? 'royal-btn-gold text-[#1E0B36]'
+                          : 'text-purple-200/80 hover:text-white'
+                      }`}
+                    >
+                      All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setChatFilter('unread')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors whitespace-nowrap tabular-nums ${
+                        chatFilter === 'unread'
+                          ? 'bg-rose-600 text-white'
+                          : 'text-purple-200/80 hover:text-white'
+                      }`}
+                    >
+                      Unread ({unreadThreadsCount})
+                    </button>
+                  </div>
                 </div>
 
                 <input
                   type="text"
                   value={chatSearch}
                   onChange={(e) => setChatSearch(e.target.value)}
-                  placeholder="Search user name or phone..."
-                  className="h-10 px-3.5 rounded-xl royal-gaming-input text-sm sm:w-64"
+                  placeholder="Search name or phone..."
+                  className="w-full h-9 px-3 rounded-xl royal-gaming-input text-xs"
                 />
               </div>
 
-              {chatInboxThreads.length === 0 ? (
-                <div className="p-10 text-center space-y-2.5">
-                  <div className="w-12 h-12 rounded-2xl bg-[#270952] border border-[#FDE68A]/40 flex items-center justify-center mx-auto text-[#FDE68A]">
-                    <RoyalSvg kind="chat" className="w-6 h-6" />
+              {visibleInboxThreads.length === 0 ? (
+                <div className="flex-1 p-8 text-center flex flex-col items-center justify-center space-y-2.5">
+                  <div className="w-11 h-11 rounded-2xl bg-[#270952] border border-[#FDE68A]/35 flex items-center justify-center text-[#FDE68A]">
+                    <RoyalSvg kind="chat" className="w-5 h-5" />
                   </div>
                   <p className="font-display font-bold text-sm text-[#FDE68A]">
-                    {chatSearch.trim() ? 'No matching users found' : 'No active messages yet'}
+                    {chatFilter === 'unread'
+                      ? 'No unread messages'
+                      : chatSearch.trim()
+                      ? 'No matching users'
+                      : 'No messages yet'}
                   </p>
-                  <p className="text-xs text-purple-200/75 max-w-sm mx-auto">
-                    {chatSearch.trim()
-                      ? 'Try searching a different name or phone number.'
-                      : 'When any user sends a message in Live Chat, they will appear right at the top here.'}
+                  <p className="text-xs text-purple-200/70 max-w-xs">
+                    {chatFilter === 'unread'
+                      ? 'Switch to All to view previous conversations.'
+                      : 'When a user sends a message, they will appear right at the top.'}
                   </p>
                 </div>
               ) : (
-                <div className="divide-y divide-[#FDE68A]/15 max-h-[68vh] overflow-y-auto">
-                  {chatInboxThreads.map((thread) => {
+                <div className="flex-1 divide-y divide-[#FDE68A]/10 overflow-y-auto max-h-[66vh] lg:max-h-none">
+                  {visibleInboxThreads.map((thread) => {
                     const last = thread.lastMsg;
+                    const isSelected = selectedChatUserId === thread.userId;
                     const previewText = !last
-                      ? 'Tap to open conversation'
+                      ? 'Tap to open chat'
                       : last.imageUrl && !last.text
-                      ? '📷 Shared an image'
+                      ? 'Shared an image'
                       : `${last.senderRole === 'admin' ? 'You: ' : ''}${last.text}`;
                     const timeStr = last
                       ? new Date(last.createdAt).toLocaleTimeString([], {
@@ -3331,67 +3390,65 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         key={thread.userId}
                         type="button"
                         onClick={() => setSelectedChatUserId(thread.userId)}
-                        className={`w-full px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 text-left cursor-pointer transition-colors ${
-                          thread.unreadCount > 0
-                            ? 'bg-[#3B1074]/60 hover:bg-[#49158F]/75'
+                        className={`w-full px-3.5 py-3 flex items-center justify-between gap-2.5 text-left cursor-pointer transition-colors ${
+                          isSelected
+                            ? 'bg-[#461389]/80 border-r-2 border-[#FDE68A]'
+                            : thread.unreadCount > 0
+                            ? 'bg-[#360E6B]/60 hover:bg-[#441385]/75'
                             : 'hover:bg-white/5'
                         }`}
                       >
-                        <div className="flex items-center gap-3 min-w-0 flex-1">
-                          <div className="relative w-11 h-11 rounded-2xl bg-gradient-to-br from-[#6D28D9] to-[#3B0764] border border-[#FDE68A]/50 flex items-center justify-center font-display font-bold text-sm text-[#FDE68A] shrink-0">
+                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                          <div className="relative w-10 h-10 rounded-xl bg-gradient-to-br from-[#6D28D9] to-[#3B0764] border border-[#FDE68A]/45 flex items-center justify-center font-display font-bold text-xs text-[#FDE68A] shrink-0">
                             {thread.displayName.slice(0, 2).toUpperCase()}
                             {thread.unreadCount > 0 && (
-                              <span className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-rose-500 border-2 border-[#180632]" />
+                              <span className="absolute -top-1 -right-1 w-3 h-3 rounded-full bg-rose-500 border-2 border-[#14042A]" />
                             )}
                           </div>
 
                           <div className="min-w-0 flex-1 space-y-0.5">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <span className="font-bold text-sm text-white truncate">
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span className="font-bold text-xs sm:text-sm text-white truncate">
                                 {thread.displayName}
                               </span>
-                              {thread.displayPhone && (
-                                <span className="text-[11px] font-mono text-[#FDE68A]/90 tabular-nums">
-                                  {thread.displayPhone}
-                                </span>
-                              )}
-                              {thread.user?.isAccountBlocked && (
-                                <span className="px-1.5 py-0.5 rounded bg-rose-500/25 border border-rose-400/60 text-[9.5px] font-bold text-rose-200">
-                                  Acc Blocked
-                                </span>
-                              )}
-                              {thread.user?.isChatBlocked && (
-                                <span className="px-1.5 py-0.5 rounded bg-orange-500/25 border border-orange-400/60 text-[9.5px] font-bold text-orange-200">
-                                  Chat Blocked
+                              {timeStr && (
+                                <span className="text-[10px] text-purple-200/70 tabular-nums shrink-0">
+                                  {timeStr}
                                 </span>
                               )}
                             </div>
-                            <p
-                              className={`text-xs truncate ${
-                                thread.unreadCount > 0
-                                  ? 'text-white font-semibold'
-                                  : 'text-purple-200/75'
-                              }`}
-                            >
-                              {previewText}
-                            </p>
-                          </div>
-                        </div>
 
-                        <div className="flex items-center gap-2.5 shrink-0">
-                          <div className="text-right space-y-1">
-                            {timeStr && (
-                              <span className="block text-[10px] text-purple-200/75 tabular-nums">
-                                {timeStr}
-                              </span>
-                            )}
-                            {thread.unreadCount > 0 && (
-                              <span className="inline-flex items-center justify-center min-w-[22px] h-5 px-1.5 rounded-full bg-rose-600 text-white text-[10px] font-mono font-bold tabular-nums">
-                                {thread.unreadCount}
-                              </span>
+                            <div className="flex items-center justify-between gap-2">
+                              <p
+                                className={`text-xs truncate ${
+                                  thread.unreadCount > 0
+                                    ? 'text-white font-semibold'
+                                    : 'text-purple-200/70'
+                                }`}
+                              >
+                                {previewText}
+                              </p>
+                              {thread.unreadCount > 0 && (
+                                <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-rose-600 text-white text-[10px] font-mono font-bold tabular-nums shrink-0">
+                                  {thread.unreadCount}
+                                </span>
+                              )}
+                            </div>
+
+                            {(thread.displayPhone ||
+                              thread.user?.isAccountBlocked ||
+                              thread.user?.isChatBlocked) && (
+                              <div className="flex items-center gap-1.5 text-[10px] text-[#FDE68A]/80 truncate tabular-nums">
+                                {thread.displayPhone && <span>{thread.displayPhone}</span>}
+                                {thread.user?.isAccountBlocked && (
+                                  <span className="text-rose-300 font-semibold">· Acc Blocked</span>
+                                )}
+                                {thread.user?.isChatBlocked && (
+                                  <span className="text-amber-300 font-semibold">· Chat Blocked</span>
+                                )}
+                              </div>
                             )}
                           </div>
-                          <RoyalSvg kind="chevron" className="w-4 h-4 text-[#FDE68A]" />
                         </div>
                       </button>
                     );
@@ -3399,37 +3456,56 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </div>
               )}
             </div>
-          ) : (
-            /* Step 2: Redesigned Direct Chat View */
-            (() => {
-              const selectedUser = db.users.find((u) => u.id === selectedChatUserId);
-              const isModBusy = selectedUser ? moderatingUserId === selectedUser.id : false;
 
-              return (
-                <div className="flex flex-col h-[74vh] min-h-[500px] max-h-[780px]">
-                  <div className="px-4 sm:px-5 py-3.5 border-b border-[#FDE68A]/25 bg-gradient-to-r from-[#230847] via-[#2C0B57] to-[#1D053B] flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 shrink-0">
-                    <div className="flex items-center gap-3 min-w-0">
+            {/* Right Pane: Conversation Workspace */}
+            <div
+              className={`${
+                selectedChatUserId ? 'flex' : 'hidden lg:flex'
+              } flex-col h-[76vh] min-h-[500px] lg:h-full lg:min-h-0 bg-[#120326]/95`}
+            >
+              {!selectedChatUserId ? (
+                <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3">
+                  <div className="w-14 h-14 rounded-3xl bg-[#240848] border border-[#FDE68A]/40 flex items-center justify-center text-[#FDE68A] shadow-lg">
+                    <RoyalSvg kind="chat" className="w-7 h-7" />
+                  </div>
+                  <h3 className="font-display font-bold text-lg text-[#FDE68A]">
+                    Select a Conversation
+                  </h3>
+                  <p className="text-xs text-purple-200/75 max-w-sm leading-relaxed">
+                    Choose any user from the inbox on the left to read their messages, inspect shared screenshots, and reply in real time.
+                  </p>
+                </div>
+              ) : (
+                <>
+                  {/* Conversation Top Header */}
+                  <div className="px-3.5 sm:px-5 py-3 border-b border-[#FDE68A]/25 bg-gradient-to-r from-[#230847] via-[#2C0B57] to-[#1D053B] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shrink-0">
+                    <div className="flex items-center gap-2.5 min-w-0">
                       <button
                         type="button"
                         onClick={() => setSelectedChatUserId('')}
-                        className="px-3 py-1.5 rounded-xl bg-[#160430] hover:bg-[#310B66] border border-[#FDE68A]/50 text-xs font-bold text-[#FDE68A] cursor-pointer shrink-0 flex items-center gap-1 whitespace-nowrap"
+                        className="lg:hidden px-2.5 py-1.5 rounded-xl bg-[#160430] hover:bg-[#310B66] border border-[#FDE68A]/45 text-xs font-bold text-[#FDE68A] cursor-pointer shrink-0 flex items-center gap-1 whitespace-nowrap"
                       >
                         <RoyalSvg kind="chevron" className="w-3.5 h-3.5 rotate-180" />
                         <span>Inbox</span>
                       </button>
+
+                      <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#6D28D9] to-[#3B0764] border border-[#FDE68A]/50 flex items-center justify-center font-display font-bold text-xs text-[#FDE68A] shrink-0">
+                        {(selectedUser?.name || 'IN').slice(0, 2).toUpperCase()}
+                      </div>
+
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
+                        <div className="flex items-center gap-2">
                           <p className="font-display font-bold text-sm sm:text-base text-white truncate">
                             {selectedUser?.name || 'Investor'}
                           </p>
                           {selectedUser?.isAccountBlocked && (
-                            <span className="px-2 py-0.5 rounded bg-rose-500/25 border border-rose-400/60 text-[10px] font-bold text-rose-200">
-                              Account Blocked
+                            <span className="text-[10px] font-bold text-rose-300 whitespace-nowrap">
+                              · Acc Blocked
                             </span>
                           )}
                           {selectedUser?.isChatBlocked && (
-                            <span className="px-2 py-0.5 rounded bg-orange-500/25 border border-orange-400/60 text-[10px] font-bold text-orange-200">
-                              Chat Blocked
+                            <span className="text-[10px] font-bold text-amber-300 whitespace-nowrap">
+                              · Chat Blocked
                             </span>
                           )}
                         </div>
@@ -3456,7 +3532,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                               : 'bg-rose-600 hover:bg-rose-500 text-white border border-rose-300/40'
                           }`}
                         >
-                          {selectedUser.isAccountBlocked ? 'Unblock Account' : 'Block Account'}
+                          {selectedUser.isAccountBlocked ? 'Unblock Acc' : 'Block Acc'}
                         </button>
                         <button
                           type="button"
@@ -3483,6 +3559,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     )}
                   </div>
 
+                  {/* Scrollable Messages Feed (Scroll-Lock Preserved) */}
                   <div className="relative flex-1 min-h-0 flex flex-col">
                     <div
                       ref={adminChatScrollRef}
@@ -3493,61 +3570,97 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         isAdminNearBottomRef.current = nearBottom;
                         setShowAdminJumpBottom(!nearBottom && activeThreadMessages.length > 0);
                       }}
-                      className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3 bg-[#15042C]/85"
+                      className="flex-1 overflow-y-auto p-4 sm:p-5 bg-[#120326]/90 select-text"
                     >
                       {activeThreadMessages.length === 0 ? (
                         <div className="h-full flex items-center justify-center text-xs text-purple-200/80">
-                          No messages in this conversation yet. Send a message below.
+                          No messages in this conversation yet. Send a reply below.
                         </div>
                       ) : (
-                        activeThreadMessages.map((m) => {
+                        activeThreadMessages.map((m, idx) => {
                           const isMine = m.senderRole === 'admin';
+                          const prev = idx > 0 ? activeThreadMessages[idx - 1] : null;
+                          const next =
+                            idx < activeThreadMessages.length - 1
+                              ? activeThreadMessages[idx + 1]
+                              : null;
+                          const dayLabel = formatAdminDay(m.createdAt);
+                          const prevDayLabel = prev ? formatAdminDay(prev.createdAt) : '';
+                          const showDayDivider = !prev || dayLabel !== prevDayLabel;
+                          const sameSenderAsPrev = Boolean(
+                            prev && !showDayDivider && prev.senderRole === m.senderRole
+                          );
+                          const sameSenderAsNext = Boolean(
+                            next &&
+                              formatAdminDay(next.createdAt) === dayLabel &&
+                              next.senderRole === m.senderRole
+                          );
+
                           return (
-                            <div
-                              key={m.id}
-                              className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
-                            >
-                              <span
-                                className={`text-[10px] font-bold mb-0.5 px-1 ${
-                                  isMine ? 'text-[#FDE68A]' : 'text-purple-200'
-                                }`}
-                              >
-                                {isMine ? 'Malika Team (You)' : selectedUser?.name || 'User'}
-                              </span>
+                            <React.Fragment key={m.id}>
+                              {showDayDivider && (
+                                <div className="flex items-center gap-3 my-4">
+                                  <div className="h-px flex-1 bg-white/10" />
+                                  <span className="text-[10.5px] font-semibold text-purple-200/75 whitespace-nowrap">
+                                    {dayLabel}
+                                  </span>
+                                  <div className="h-px flex-1 bg-white/10" />
+                                </div>
+                              )}
+
                               <div
-                                className={`max-w-[82%] sm:max-w-[70%] rounded-2xl px-3.5 py-2.5 text-xs sm:text-sm space-y-2 shadow-md ${
-                                  isMine
-                                    ? 'royal-btn-glow text-white rounded-br-none border border-[#FDE68A]/40'
-                                    : 'bg-[#2B0C59]/95 border border-[#FDE68A]/45 text-white rounded-bl-none'
+                                className={`flex flex-col ${isMine ? 'items-end' : 'items-start'} ${
+                                  sameSenderAsPrev ? 'mt-1' : 'mt-3.5'
                                 }`}
                               >
-                                {m.imageUrl && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setPreviewLightboxUrl(sanitizeUrl(m.imageUrl))
-                                    }
-                                    className="block cursor-pointer"
+                                {!sameSenderAsPrev && (
+                                  <span
+                                    className={`text-[10px] font-bold mb-1 px-1 ${
+                                      isMine ? 'text-[#FDE68A]' : 'text-purple-200'
+                                    }`}
                                   >
-                                    <ResilientImage
-                                      src={sanitizeUrl(m.imageUrl)}
-                                      alt="Attachment"
-                                      fallbackLabel="Chat Image"
-                                      className="max-h-56 rounded-xl object-contain"
-                                    />
-                                  </button>
+                                    {isMine ? 'Malika Team (You)' : selectedUser?.name || 'User'}
+                                  </span>
                                 )}
-                                {m.text && (
-                                  <p className="break-words whitespace-pre-line">{m.text}</p>
+
+                                <div
+                                  className={`max-w-[82%] sm:max-w-[72%] rounded-2xl px-3.5 py-2.5 text-xs sm:text-sm space-y-2 shadow-md ${
+                                    isMine
+                                      ? 'royal-btn-glow text-white rounded-br-sm border border-[#FDE68A]/40'
+                                      : 'bg-[#2B0C59]/95 border border-[#FDE68A]/45 text-white rounded-bl-sm'
+                                  }`}
+                                >
+                                  {m.imageUrl && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setPreviewLightboxUrl(sanitizeUrl(m.imageUrl))
+                                      }
+                                      className="block cursor-pointer"
+                                    >
+                                      <ResilientImage
+                                        src={sanitizeUrl(m.imageUrl)}
+                                        alt="Attachment"
+                                        fallbackLabel="Chat Image"
+                                        className="max-h-56 rounded-xl object-contain"
+                                      />
+                                    </button>
+                                  )}
+                                  {m.text && (
+                                    <p className="break-words whitespace-pre-line">{m.text}</p>
+                                  )}
+                                </div>
+
+                                {!sameSenderAsNext && (
+                                  <span className="text-[10px] text-purple-300/75 mt-1 px-1 tabular-nums">
+                                    {new Date(m.createdAt).toLocaleTimeString([], {
+                                      hour: '2-digit',
+                                      minute: '2-digit',
+                                    })}
+                                  </span>
                                 )}
                               </div>
-                              <span className="text-[10px] text-purple-300/80 mt-1 tabular-nums">
-                                {new Date(m.createdAt).toLocaleTimeString([], {
-                                  hour: '2-digit',
-                                  minute: '2-digit',
-                                })}
-                              </span>
-                            </div>
+                            </React.Fragment>
                           );
                         })
                       )}
@@ -3565,7 +3678,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           isAdminNearBottomRef.current = true;
                           setShowAdminJumpBottom(false);
                         }}
-                        className="absolute bottom-3 right-3 px-3 py-1.5 rounded-full royal-btn-gold text-[11px] font-extrabold shadow-lg cursor-pointer flex items-center gap-1 whitespace-nowrap"
+                        className="absolute bottom-3 right-3 px-3.5 py-1.5 rounded-full royal-btn-gold text-[11px] font-extrabold shadow-lg cursor-pointer flex items-center gap-1 whitespace-nowrap"
                       >
                         <span>↓</span>
                         <span>Latest</span>
@@ -3573,50 +3686,66 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     )}
                   </div>
 
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      handleAdminSendMessage({ text: chatInput });
-                    }}
-                    className="p-3 sm:p-4 border-t border-[#FDE68A]/25 bg-[#230847]/95 flex items-center gap-2.5 shrink-0"
-                  >
-                    <label className="w-10 h-10 rounded-xl bg-[#1B0738] border border-[#FDE68A]/40 text-[#FDE68A] flex items-center justify-center cursor-pointer shrink-0 hover:bg-[#2F0D60]">
-                      <RoyalSvg kind="upload" className="w-4 h-4" />
-                      <input
-                        type="file"
-                        accept="image/*"
-                        disabled={uploadingChatImg}
-                        onChange={handleAdminChatImage}
-                        className="hidden"
-                      />
-                    </label>
-                    <input
-                      type="text"
-                      value={chatInput}
-                      onChange={(e) => setChatInput(e.target.value)}
-                      placeholder={
-                        uploadingChatImg
-                          ? 'Uploading image...'
-                          : 'Type your reply to user...'
-                      }
-                      className="flex-1 h-10 px-3.5 rounded-xl royal-gaming-input text-sm"
-                    />
-                    <button
-                      type="submit"
-                      disabled={!chatInput.trim()}
-                      className="h-10 px-4 rounded-xl royal-btn-gold flex items-center justify-center gap-1.5 font-extrabold text-xs disabled:opacity-50 cursor-pointer shrink-0 whitespace-nowrap"
-                      aria-label="Send reply"
+                  {/* Quick Reply Templates + Composer */}
+                  <div className="border-t border-[#FDE68A]/25 bg-[#1D053B]/95 shrink-0">
+                    <div className="px-3 sm:px-4 pt-2 flex items-center gap-1.5 overflow-x-auto">
+                      {quickReplyTemplates.map((tpl) => (
+                        <button
+                          key={tpl}
+                          type="button"
+                          onClick={() => setChatInput(tpl)}
+                          className="px-2.5 py-1 rounded-lg bg-[#2C0B57] hover:bg-[#3B1074] border border-[#FDE68A]/25 text-[11px] font-medium text-purple-100 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                        >
+                          {tpl}
+                        </button>
+                      ))}
+                    </div>
+
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        handleAdminSendMessage({ text: chatInput });
+                      }}
+                      className="p-3 sm:p-4 flex items-center gap-2.5"
                     >
-                      <span>Send</span>
-                      <RoyalSvg kind="send" className="w-3.5 h-3.5" />
-                    </button>
-                  </form>
-                </div>
-              );
-            })()
-          )}
-        </div>
-      )}
+                      <label className="w-10 h-10 rounded-xl bg-[#14042A] border border-[#FDE68A]/40 text-[#FDE68A] flex items-center justify-center cursor-pointer shrink-0 hover:bg-[#2F0D60]">
+                        <RoyalSvg kind="upload" className="w-4 h-4" />
+                        <input
+                          type="file"
+                          accept="image/*"
+                          disabled={uploadingChatImg}
+                          onChange={handleAdminChatImage}
+                          className="hidden"
+                        />
+                      </label>
+                      <input
+                        type="text"
+                        value={chatInput}
+                        onChange={(e) => setChatInput(e.target.value)}
+                        placeholder={
+                          uploadingChatImg
+                            ? 'Uploading image...'
+                            : 'Type your reply to user...'
+                        }
+                        className="flex-1 h-10 px-3.5 rounded-xl royal-gaming-input text-sm"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!chatInput.trim()}
+                        className="h-10 px-4 rounded-xl royal-btn-gold flex items-center justify-center gap-1.5 font-extrabold text-xs disabled:opacity-50 cursor-pointer shrink-0 whitespace-nowrap"
+                        aria-label="Send reply"
+                      >
+                        <span>Send</span>
+                        <RoyalSvg kind="send" className="w-3.5 h-3.5" />
+                      </button>
+                    </form>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* 10. SETTINGS & MEDIA HOSTING KEY */}
       {section === 'settings' && (
