@@ -22,12 +22,16 @@ interface RoyalHeaderProps {
   activeTab: AppTab;
   onSelectTab: (tab: AppTab) => void;
   onOpenUploadProof: () => void;
+  discountEnabled?: boolean;
+  discountPercent?: number;
 }
 
 export const RoyalHeader: React.FC<RoyalHeaderProps> = ({
   activeTab,
   onSelectTab,
   onOpenUploadProof,
+  discountEnabled = false,
+  discountPercent = 10,
 }) => {
   return (
     <header className="sticky top-0 z-40 royal-header-shell">
@@ -60,7 +64,9 @@ export const RoyalHeader: React.FC<RoyalHeaderProps> = ({
                 onClick={() => onSelectTab(item.id)}
                 className={`relative px-3.5 py-2 flex items-center gap-2 text-sm font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors duration-150 rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FDE68A] ${
                   isActive
-                    ? 'text-[#FDE68A] bg-gradient-to-b from-[#6D28D9]/50 to-[#3B0764]/70 border border-[#FDE68A]/45'
+                    ? discountEnabled
+                      ? 'text-[#FDE68A] bg-gradient-to-b from-emerald-700/60 to-rose-900/60 border border-[#FDE68A]/55'
+                      : 'text-[#FDE68A] bg-gradient-to-b from-[#6D28D9]/50 to-[#3B0764]/70 border border-[#FDE68A]/45'
                     : 'text-purple-100/85 hover:text-white border border-transparent'
                 }`}
               >
@@ -81,7 +87,11 @@ export const RoyalHeader: React.FC<RoyalHeaderProps> = ({
           <button
             type="button"
             onClick={onOpenUploadProof}
-            className="px-1.5 min-[360px]:px-2 sm:px-3 py-1.5 sm:py-2 rounded-xl bg-[#2E0B5E] hover:bg-[#3F127D] border border-[#FDE68A]/55 text-[#FDE68A] text-[10px] min-[400px]:text-xs font-bold whitespace-nowrap shrink-0 flex items-center gap-1 cursor-pointer transition-colors active:scale-95"
+            className={`px-1.5 min-[360px]:px-2 sm:px-3 py-1.5 sm:py-2 rounded-xl border border-[#FDE68A]/55 text-[#FDE68A] text-[10px] min-[400px]:text-xs font-bold whitespace-nowrap shrink-0 flex items-center gap-1 cursor-pointer transition-colors active:scale-95 ${
+              discountEnabled
+                ? 'bg-[#08392D] hover:bg-[#0D4D3D]'
+                : 'bg-[#2E0B5E] hover:bg-[#3F127D]'
+            }`}
             title="Upload Withdrawal Screenshot"
           >
             <RoyalSvg kind="upload" className="hidden min-[380px]:block w-3.5 h-3.5 shrink-0" />
@@ -102,6 +112,21 @@ export const RoyalHeader: React.FC<RoyalHeaderProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Live Festival Plan Discount Strip when Offer is ON */}
+      {discountEnabled && (
+        <button
+          type="button"
+          onClick={() => onSelectTab('plans')}
+          className="w-full py-1 px-3 bg-gradient-to-r from-rose-700/95 via-amber-500/95 to-emerald-700/95 text-[#14051F] text-[11px] sm:text-xs font-extrabold tracking-wide flex items-center justify-center gap-2 cursor-pointer border-t border-[#FEF08A]/50 shadow-inner"
+        >
+          <span>🎊</span>
+          <span className="truncate">
+            FESTIVAL OFFER LIVE: {discountPercent}% OFF ALL INVESTMENT PLANS — TAP TO CLAIM!
+          </span>
+          <span>🎁</span>
+        </button>
+      )}
 
       {/* Crisp Gold Rim Under Header */}
       <div className="h-[1.5px] w-full bg-gradient-to-r from-transparent via-[#FDE68A]/45 to-transparent pointer-events-none" />

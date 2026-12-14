@@ -11,6 +11,7 @@ import {
   resolveReferral,
 } from '../controllers/authController';
 import {
+  confirmHumanChat,
   createDeposit,
   createPlan,
   createPromo,
@@ -35,8 +36,12 @@ import {
   postAppState,
   redeemPromoCode,
   reviewDeposit,
+  reviewProof,
+  reviewWhatsappTask,
   reviewWithdrawal,
   sendChatMessage,
+  togglePromo,
+  toggleThreadAi,
   updateAdminSettings,
   updateAdminUser,
   updatePlan,
@@ -80,6 +85,8 @@ router.post(
 
 // Support Live Chat
 router.post('/chat/send', requireAuth, sendChatMessage);
+router.post('/chat/confirm-human', requireAuth, confirmHumanChat);
+router.patch('/chat/threads/:threadUserId/ai-toggle', requireAuth, requireAdmin, toggleThreadAi);
 router.get('/chat/messages', requireAuth, getChatMessages);
 router.post('/chat/read', requireAuth, markChatThreadRead);
 
@@ -104,14 +111,17 @@ router.patch('/deposits/:id/review', requireAuth, requireAdmin, reviewDeposit);
 router.get('/withdrawals', requireAuth, listWithdrawals);
 router.patch('/withdrawals/:id/review', requireAuth, requireAdmin, reviewWithdrawal);
 
-// Withdrawal Proofs
+// Withdrawal Proofs & WhatsApp Tasks
 router.get('/proofs', requireAuth, listProofs);
+router.patch('/proofs/:id/review', requireAuth, requireAdmin, reviewProof);
 router.delete('/proofs/:id', requireAuth, requireAdmin, deleteProof);
+router.patch('/whatsapp-tasks/:id/review', requireAuth, requireAdmin, reviewWhatsappTask);
 
 // Promo Codes
 router.post('/promos/redeem', requireAuth, redeemPromoCode);
 router.get('/promos', requireAuth, requireAdmin, listPromos);
 router.post('/promos', requireAuth, requireAdmin, createPromo);
+router.patch('/promos/:id/toggle', requireAuth, requireAdmin, togglePromo);
 router.delete('/promos/:id', requireAuth, requireAdmin, deletePromo);
 
 // Admin User Management & Settings

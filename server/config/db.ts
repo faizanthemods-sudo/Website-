@@ -122,6 +122,7 @@ export async function ensureSchema(): Promise<void> {
       is_team_leader TINYINT(1) NOT NULL DEFAULT 0,
       is_account_blocked TINYINT(1) NOT NULL DEFAULT 0,
       is_chat_blocked TINYINT(1) NOT NULL DEFAULT 0,
+      is_ai_chat_active TINYINT(1) NOT NULL DEFAULT 1,
       referral_code VARCHAR(32) NOT NULL,
       referred_by_code VARCHAR(32) NULL,
       joined_via_link TINYINT(1) NOT NULL DEFAULT 0,
@@ -335,7 +336,7 @@ export async function ensureSchema(): Promise<void> {
       id VARCHAR(64) NOT NULL,
       thread_user_id VARCHAR(64) NOT NULL,
       thread_user_name VARCHAR(191) NOT NULL DEFAULT '',
-      sender_role ENUM('user', 'admin') NOT NULL,
+      sender_role VARCHAR(32) NOT NULL DEFAULT 'user',
       sender_name VARCHAR(191) NOT NULL,
       text TEXT NOT NULL,
       image_url TEXT NULL,
@@ -380,6 +381,16 @@ export async function ensureSchema(): Promise<void> {
   };
   await ensureUserColumn('is_account_blocked', 'TINYINT(1) NOT NULL DEFAULT 0 AFTER is_team_leader');
   await ensureUserColumn('is_chat_blocked', 'TINYINT(1) NOT NULL DEFAULT 0 AFTER is_account_blocked');
+  await ensureUserColumn('is_ai_chat_active', 'TINYINT(1) NOT NULL DEFAULT 1 AFTER is_chat_blocked');
+
+  // Ensure chat_messages.sender_role supports 'ai' alongside 'user' and 'admin'
+  try {
+    await db.query(
+      "ALTER TABLE chat_messages MODIFY COLUMN `sender_role` VARCHAR(32) NOT NULL DEFAULT 'user'"
+    );
+  } catch {
+    // Ignore if already compatible
+  }
 
   // Ensure default platform settings row exists
   const defaultRules = JSON.stringify([

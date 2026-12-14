@@ -19,6 +19,7 @@ import {
   mapUserRow,
   persistStateMutation,
 } from '../models/malikaModel';
+import { generateMalikaAiReply, type AiChatHistoryItem } from '../services/aiChatService';
 
 export async function getHealth(_req: Request, res: Response): Promise<void> {
   const status = await checkDatabaseConnection();
@@ -117,13 +118,16 @@ export async function sendChatMessage(req: AuthenticatedRequest, res: Response):
   try {
     await ensureSchema();
     const [ownerRows] = await getDbPool().query<RowDataPacket[]>(
-      'SELECT id, name FROM users WHERE id = ? LIMIT 1',
+      'SELECT id, name, is_ai_chat_active FROM users WHERE id = ? LIMIT 1',
       [threadUserId]
     );
     if (!ownerRows.length) {
       res.status(404).json({ error: 'Chat thread user not found.' });
       return;
     }
+
+    const userMsgTime = message.createdAt ? new Date(String(message.createdAt)) : new Date();
+    const userMsgText = String(message.text || '');
 
     await getDbPool().query(
       `INSERT INTO chat_messages (
@@ -136,16 +140,189 @@ export async function sendChatMessage(req: AuthenticatedRequest, res: Response):
         String(ownerRows[0].name || 'User'),
         senderRole,
         senderName,
-        String(message.text || ''),
+        userMsgText,
         message.imageUrl ? String(message.imageUrl) : null,
-        toMysqlDatetime(message.createdAt ? String(message.createdAt) : new Date()),
+        toMysqlDatetime(userMsgTime),
       ]
     );
 
-    res.json({ ok: true, id: msgId });
+    const isAiActive =
+      ownerRows[0].is_ai_chat_active === undefined || ownerRows[0].is_ai_chat_active === null
+        ? true
+        : Boolean(ownerRows[0].is_ai_chat_active);
+
+    if (senderRole === 'user' && isAiActive) {
+      const [histRows] = await getDbPool().query<RowDataPacket[]>(
+        `SELECT sender_role, sender_name, text, created_at
+         FROM chat_messages
+         WHERE thread_user_id = ? AND id != ?
+         ORDER BY created_at DESC
+         LIMIT 16`,
+        [threadUserId, msgId]
+      );
+
+      const history: AiChatHistoryItem[] = [...histRows].reverse().map((r) => ({
+        senderRole:
+          r.sender_role === 'admin' ? 'admin' : r.sender_role === 'ai' ? 'ai' : 'user',
+        senderName: String(r.sender_name || 'User'),
+        text: String(r.text || ''),
+        createdAt: toIsoString(r.created_at),
+      }));
+
+      const promptInput =
+        userMsgText.trim() ||
+        (message.imageUrl ? 'User uploaded a screenshot image in chat.' : 'Hello');
+
+      const aiResult = await generateMalikaAiReply({
+        userId: threadUserId,
+        userName: String(ownerRows[0].name || 'User'),
+        userMessage: promptInput,
+        history,
+      });
+
+      if (aiResult.transferToHuman) {
+        await getDbPool().query('UPDATE users SET is_ai_chat_active = 0 WHERE id = ?', [
+          threadUserId,
+        ]);
+      }
+
+      const aiMsgId = generateUuid();
+      const aiTime = new Date(Math.max(Date.now(), userMsgTime.getTime() + 60));
+      await getDbPool().query(
+        `INSERT INTO chat_messages (
+          id, thread_user_id, thread_user_name, sender_role, sender_name, text, image_url, seen_by_recipient, created_at
+        ) VALUES (?, ?, ?, 'ai', 'Malika AI', ?, NULL, 0, ?)`,
+        [
+          aiMsgId,
+          threadUserId,
+          String(ownerRows[0].name || 'User'),
+          aiResult.replyText,
+          toMysqlDatetime(aiTime),
+        ]
+      );
+
+      res.json({
+        ok: true,
+        id: msgId,
+        isAiChatActive: !aiResult.transferToHuman,
+        handoffOffer: aiResult.handoffOffer,
+        transferredToHuman: aiResult.transferToHuman,
+        aiReplyMessage: {
+          id: aiMsgId,
+          threadUserId,
+          threadUserName: String(ownerRows[0].name || 'User'),
+          senderRole: 'ai' as const,
+          senderName: 'Malika AI',
+          text: aiResult.replyText,
+          seenByRecipient: false,
+          createdAt: aiTime.toISOString(),
+        },
+      });
+      return;
+    }
+
+    res.json({ ok: true, id: msgId, isAiChatActive: isAiActive });
   } catch (err) {
     res.status(500).json({
       error: err instanceof Error ? err.message : 'Failed to save chat message.',
+    });
+  }
+}
+
+export async function confirmHumanChat(req: AuthenticatedRequest, res: Response): Promise<void> {
+  if (!req.authUser) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+  const userId = req.authUser.id;
+  try {
+    await ensureSchema();
+    await getDbPool().query('UPDATE users SET is_ai_chat_active = 0 WHERE id = ?', [userId]);
+
+    const msgId = generateUuid();
+    const now = new Date();
+    const confirmText =
+      'Confirmed! Aapki chat ab hamari real Malika Team (Admin Support) ko transfer kar di gayi hai. Hamari team jald hi aap se yahan baat karegi!';
+
+    await getDbPool().query(
+      `INSERT INTO chat_messages (
+        id, thread_user_id, thread_user_name, sender_role, sender_name, text, image_url, seen_by_recipient, created_at
+      ) VALUES (?, ?, ?, 'ai', 'Malika AI', ?, NULL, 0, ?)`,
+      [msgId, userId, req.authUser.name, confirmText, toMysqlDatetime(now)]
+    );
+
+    res.json({
+      ok: true,
+      isAiChatActive: false,
+      message: {
+        id: msgId,
+        threadUserId: userId,
+        threadUserName: req.authUser.name,
+        senderRole: 'ai' as const,
+        senderName: 'Malika AI',
+        text: confirmText,
+        seenByRecipient: false,
+        createdAt: now.toISOString(),
+      },
+    });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to connect to Malika Team.',
+    });
+  }
+}
+
+export async function toggleThreadAi(req: AuthenticatedRequest, res: Response): Promise<void> {
+  const threadUserId = String(req.params.threadUserId || '').trim();
+  const isAiChatActive = Boolean(req.body?.isAiChatActive);
+  if (!threadUserId) {
+    res.status(400).json({ error: 'threadUserId is required.' });
+    return;
+  }
+  try {
+    await ensureSchema();
+    const [ownerRows] = await getDbPool().query<RowDataPacket[]>(
+      'SELECT id, name FROM users WHERE id = ? LIMIT 1',
+      [threadUserId]
+    );
+    if (!ownerRows.length) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+
+    await getDbPool().query('UPDATE users SET is_ai_chat_active = ? WHERE id = ?', [
+      isAiChatActive ? 1 : 0,
+      threadUserId,
+    ]);
+
+    let systemMessage: Record<string, unknown> | undefined;
+    if (isAiChatActive) {
+      const msgId = generateUuid();
+      const now = new Date();
+      const resolvedText =
+        'Your support query has been marked resolved by Malika Team! Malika AI is back active to help you anytime.';
+      await getDbPool().query(
+        `INSERT INTO chat_messages (
+          id, thread_user_id, thread_user_name, sender_role, sender_name, text, image_url, seen_by_recipient, created_at
+        ) VALUES (?, ?, ?, 'ai', 'Malika AI', ?, NULL, 0, ?)`,
+        [msgId, threadUserId, String(ownerRows[0].name || 'User'), resolvedText, toMysqlDatetime(now)]
+      );
+      systemMessage = {
+        id: msgId,
+        threadUserId,
+        threadUserName: String(ownerRows[0].name || 'User'),
+        senderRole: 'ai',
+        senderName: 'Malika AI',
+        text: resolvedText,
+        seenByRecipient: false,
+        createdAt: now.toISOString(),
+      };
+    }
+
+    res.json({ ok: true, isAiChatActive, message: systemMessage });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to update AI chat state.',
     });
   }
 }
@@ -196,17 +373,23 @@ export async function markChatThreadRead(req: AuthenticatedRequest, res: Respons
     return;
   }
 
-  // Recipient reading: admin marks 'user' messages as seen; user marks 'admin' messages as seen
-  const targetSenderRole = isAdmin ? 'user' : 'admin';
-
   try {
     await ensureSchema();
-    await getDbPool().query(
-      `UPDATE chat_messages
-       SET seen_by_recipient = 1
-       WHERE thread_user_id = ? AND sender_role = ? AND seen_by_recipient = 0`,
-      [threadUserId, targetSenderRole]
-    );
+    if (isAdmin) {
+      await getDbPool().query(
+        `UPDATE chat_messages
+         SET seen_by_recipient = 1
+         WHERE thread_user_id = ? AND sender_role = 'user' AND seen_by_recipient = 0`,
+        [threadUserId]
+      );
+    } else {
+      await getDbPool().query(
+        `UPDATE chat_messages
+         SET seen_by_recipient = 1
+         WHERE thread_user_id = ? AND sender_role IN ('admin', 'ai') AND seen_by_recipient = 0`,
+        [threadUserId]
+      );
+    }
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({
@@ -584,6 +767,140 @@ export async function deleteProof(req: AuthenticatedRequest, res: Response): Pro
   }
 }
 
+export async function reviewProof(req: AuthenticatedRequest, res: Response): Promise<void> {
+  const proofId = String(req.params.id || '').trim();
+  const approve = Boolean(req.body?.approve);
+  if (!proofId) {
+    res.status(400).json({ error: 'Proof ID is required.' });
+    return;
+  }
+
+  try {
+    const result = await withTransaction(async (conn) => {
+      const [rows] = await conn.query<RowDataPacket[]>(
+        'SELECT * FROM withdrawal_proofs WHERE id = ? FOR UPDATE',
+        [proofId]
+      );
+      if (!rows.length) {
+        const err = new Error('Withdrawal proof not found.');
+        (err as Error & { statusCode?: number }).statusCode = 404;
+        throw err;
+      }
+      const prf = rows[0];
+      if (prf.status !== 'pending') {
+        return {
+          status: String(prf.status),
+          rewardAmount: Number(prf.reward_amount ?? 0),
+          alreadyReviewed: true,
+        };
+      }
+
+      const rawReward = Number(req.body?.rewardAmount);
+      const rewardAmount = approve
+        ? Number.isFinite(rawReward) && rawReward >= 1
+          ? Math.min(10, Math.max(1, Math.round(rawReward)))
+          : Math.floor(Math.random() * 10) + 1
+        : 0;
+      const decision = approve ? 'approved' : 'rejected';
+      const nowDt = toMysqlDatetime(new Date());
+
+      await conn.query(
+        'UPDATE withdrawal_proofs SET status = ?, reward_amount = ?, reviewed_at = ? WHERE id = ?',
+        [decision, rewardAmount, nowDt, proofId]
+      );
+
+      if (approve && rewardAmount > 0) {
+        await conn.query(
+          'UPDATE users SET balance = balance + ?, total_earned = total_earned + ?, task_reward_earned = task_reward_earned + ? WHERE id = ?',
+          [rewardAmount, rewardAmount, rewardAmount, String(prf.user_id)]
+        );
+        await conn.query(
+          `INSERT INTO transactions (id, user_id, type, title, amount, meta, created_at)
+           VALUES (?, ?, 'proof_reward', 'Withdrawal Proof Share Reward', ?, 'Published on Proofs Showcase', ?)`,
+          [generateUuid(), String(prf.user_id), rewardAmount, nowDt]
+        );
+      }
+
+      return { status: decision, rewardAmount, alreadyReviewed: false };
+    });
+
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    const code = (err as Error & { statusCode?: number }).statusCode || 500;
+    res.status(code).json({
+      error: err instanceof Error ? err.message : 'Failed to review withdrawal proof.',
+    });
+  }
+}
+
+export async function reviewWhatsappTask(req: AuthenticatedRequest, res: Response): Promise<void> {
+  const taskId = String(req.params.id || '').trim();
+  const approve = Boolean(req.body?.approve);
+  if (!taskId) {
+    res.status(400).json({ error: 'Task ID is required.' });
+    return;
+  }
+
+  try {
+    const result = await withTransaction(async (conn) => {
+      const [rows] = await conn.query<RowDataPacket[]>(
+        'SELECT * FROM whatsapp_tasks WHERE id = ? FOR UPDATE',
+        [taskId]
+      );
+      if (!rows.length) {
+        const err = new Error('WhatsApp task submission not found.');
+        (err as Error & { statusCode?: number }).statusCode = 404;
+        throw err;
+      }
+      const task = rows[0];
+      if (task.status !== 'pending') {
+        return {
+          status: String(task.status),
+          rewardAmount: Number(task.reward_amount ?? 0),
+          alreadyReviewed: true,
+        };
+      }
+
+      const decision = approve ? 'approved' : 'rejected';
+      const rewardAmount = Number(task.reward_amount ?? 0);
+      const nowDt = toMysqlDatetime(new Date());
+
+      await conn.query(
+        'UPDATE whatsapp_tasks SET status = ?, reviewed_at = ? WHERE id = ?',
+        [decision, nowDt, taskId]
+      );
+
+      await conn.query(
+        `INSERT INTO profiles (user_id, whatsapp_reward_status, whatsapp_screenshot_url)
+         VALUES (?, ?, ?)
+         ON DUPLICATE KEY UPDATE whatsapp_reward_status = VALUES(whatsapp_reward_status)`,
+        [String(task.user_id), decision, String(task.screenshot_url || '')]
+      );
+
+      if (approve && rewardAmount > 0) {
+        await conn.query(
+          'UPDATE users SET balance = balance + ?, total_earned = total_earned + ?, task_reward_earned = task_reward_earned + ? WHERE id = ?',
+          [rewardAmount, rewardAmount, rewardAmount, String(task.user_id)]
+        );
+        await conn.query(
+          `INSERT INTO transactions (id, user_id, type, title, amount, meta, created_at)
+           VALUES (?, ?, 'whatsapp_reward', 'WhatsApp Channel Follow Reward', ?, 'One-time verified task bonus', ?)`,
+          [generateUuid(), String(task.user_id), rewardAmount, nowDt]
+        );
+      }
+
+      return { status: decision, rewardAmount, alreadyReviewed: false };
+    });
+
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    const code = (err as Error & { statusCode?: number }).statusCode || 500;
+    res.status(code).json({
+      error: err instanceof Error ? err.message : 'Failed to review WhatsApp task.',
+    });
+  }
+}
+
 export async function redeemPromoCode(req: AuthenticatedRequest, res: Response): Promise<void> {
   if (!req.authUser) {
     res.status(401).json({ error: 'Authentication required.' });
@@ -674,6 +991,21 @@ export async function createPromo(req: AuthenticatedRequest, res: Response): Pro
     res.status(201).json({ ok: true, id });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to create promo code.' });
+  }
+}
+
+export async function togglePromo(req: AuthenticatedRequest, res: Response): Promise<void> {
+  const id = String(req.params.id || '').trim();
+  const isActive = Boolean(req.body?.isActive);
+  try {
+    await ensureSchema();
+    await getDbPool().query('UPDATE promo_codes SET is_active = ? WHERE id = ?', [
+      isActive ? 1 : 0,
+      id,
+    ]);
+    res.json({ ok: true, isActive });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to toggle promo code.' });
   }
 }
 

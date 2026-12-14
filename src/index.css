@@ -235,6 +235,111 @@
     border: 1px solid rgba(253, 230, 138, 0.32);
     box-shadow: 0 6px 16px -6px rgba(6, 1, 16, 0.45);
   }
+
+  /* Celebratory Festive Offer Theme (active only when Admin turns ON Plan Discount Offer) */
+  .offer-festive-theme .royal-header-shell {
+    background:
+      radial-gradient(ellipse 55% 130% at 15% 0%, rgba(16, 185, 129, 0.28), transparent 65%),
+      radial-gradient(ellipse 50% 130% at 85% 0%, rgba(244, 63, 94, 0.24), transparent 65%),
+      linear-gradient(180deg, #073329 0%, #05221B 100%);
+    box-shadow:
+      0 6px 20px -8px rgba(3, 18, 14, 0.88),
+      inset 0 1px 0 rgba(253, 230, 138, 0.36);
+  }
+
+  .offer-festive-theme .royal-bottom-dock {
+    background:
+      radial-gradient(ellipse 80% 95% at 50% 0%, rgba(16, 185, 129, 0.28), transparent 70%),
+      linear-gradient(180deg, #093B30 0%, #041D17 100%);
+    border: 1px solid rgba(253, 230, 138, 0.56);
+    box-shadow:
+      0 -4px 18px -6px rgba(16, 185, 129, 0.42),
+      0 8px 20px -6px rgba(2, 14, 11, 0.92),
+      inset 0 1px 0 rgba(254, 243, 199, 0.34);
+  }
+
+  .offer-festive-theme .royal-glass-card {
+    background:
+      radial-gradient(circle at 100% 0%, rgba(244, 63, 94, 0.12), transparent 45%),
+      linear-gradient(155deg, rgba(10, 56, 45, 0.96) 0%, rgba(5, 30, 24, 0.98) 100%);
+    border: 1px solid rgba(251, 191, 36, 0.48);
+    box-shadow:
+      0 8px 22px -10px rgba(2, 16, 12, 0.72),
+      inset 0 1px 0 rgba(253, 230, 138, 0.25);
+  }
+
+  .offer-festive-theme .royal-velvet-card {
+    background:
+      radial-gradient(circle at top right, rgba(251, 113, 133, 0.22), transparent 48%),
+      radial-gradient(circle at bottom left, rgba(250, 204, 21, 0.14), transparent 48%),
+      linear-gradient(135deg, rgba(11, 66, 52, 0.97) 0%, rgba(16, 82, 62, 0.96) 52%, rgba(88, 28, 55, 0.94) 100%);
+    border: 1px solid rgba(253, 224, 71, 0.62);
+    box-shadow:
+      0 12px 26px -10px rgba(4, 22, 16, 0.78),
+      inset 0 1px 0 rgba(254, 240, 138, 0.3);
+  }
+
+  .offer-festive-theme .royal-glow-panel {
+    background:
+      radial-gradient(circle at 10% 10%, rgba(16, 185, 129, 0.2), transparent 48%),
+      radial-gradient(circle at 90% 88%, rgba(244, 63, 94, 0.16), transparent 48%),
+      linear-gradient(155deg, rgba(9, 52, 42, 0.97) 0%, rgba(5, 29, 23, 0.99) 100%);
+    border-color: rgba(251, 191, 36, 0.45);
+    box-shadow:
+      0 10px 22px -10px rgba(2, 14, 11, 0.75),
+      inset 0 1px 0 rgba(254, 243, 199, 0.22);
+  }
+
+  .offer-festive-theme .neon-border-wrap {
+    background: linear-gradient(
+      135deg,
+      rgba(253, 224, 71, 0.85) 0%,
+      rgba(244, 63, 94, 0.75) 50%,
+      rgba(16, 185, 129, 0.82) 100%
+    );
+  }
+
+  .offer-festive-theme .neon-border-inner {
+    background:
+      radial-gradient(circle at 88% 15%, rgba(244, 63, 94, 0.22), transparent 45%),
+      radial-gradient(circle at 12% 85%, rgba(16, 185, 129, 0.2), transparent 48%),
+      linear-gradient(155deg, rgba(10, 60, 48, 0.98) 0%, rgba(6, 33, 26, 0.99) 100%);
+  }
+
+  .offer-festive-theme .royal-btn-glow {
+    background: linear-gradient(
+      100deg,
+      rgba(190, 24, 93, 0.96) 0%,
+      rgba(225, 29, 72, 0.95) 52%,
+      rgba(217, 119, 6, 0.95) 100%
+    );
+    border: 1px solid rgba(254, 240, 138, 0.72);
+    box-shadow: 0 4px 16px -6px rgba(244, 63, 94, 0.62);
+  }
+
+  .offer-festive-theme .royal-gaming-input {
+    background: rgba(5, 31, 25, 0.92);
+    border: 1px solid rgba(251, 191, 36, 0.48);
+  }
+
+  .offer-festive-theme .royal-gaming-input:focus {
+    background: rgba(7, 42, 34, 0.98);
+    border-color: #fde047;
+    box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.28);
+  }
+
+  .offer-festive-theme .royal-brand-shine {
+    background: linear-gradient(
+      110deg,
+      #fde047 0%,
+      #fffbeb 38%,
+      #fb7185 68%,
+      #f59e0b 100%
+    );
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
 }
 
 @keyframes pageFadeEnter {

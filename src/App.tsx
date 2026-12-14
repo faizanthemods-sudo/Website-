@@ -497,7 +497,11 @@ export default function App() {
     setDb((prev) => {
       let changed = false;
       const nextQueue = prev.chatRelayQueue.map((m) => {
-        if (m.threadUserId === threadUserId && m.senderRole === 'admin' && !m.seenByRecipient) {
+        if (
+          m.threadUserId === threadUserId &&
+          (m.senderRole === 'admin' || m.senderRole === 'ai') &&
+          !m.seenByRecipient
+        ) {
           changed = true;
           return { ...m, seenByRecipient: true };
         }
@@ -526,15 +530,22 @@ export default function App() {
     );
   }
 
+  const isOfferTheme = Boolean(db.settings.discountEnabled && activeTab !== 'admin');
+
   return (
     <MotionConfig reducedMotion="user">
       <div
-        className={`min-h-screen relative isolate bg-[#1B0738] text-[#f8f5ff] ${
-          activeTab === 'admin' ? 'pb-0' : 'pb-28 lg:pb-10'
-        }`}
+        className={`min-h-screen relative isolate text-[#f8f5ff] transition-colors duration-300 ${
+          isOfferTheme ? 'offer-festive-theme bg-[#06221B]' : 'bg-[#1B0738]'
+        } ${activeTab === 'admin' ? 'pb-0' : 'pb-28 lg:pb-10'}`}
       >
-        {/* Global Animated Gaming-Royal Backdrop visible on user pages */}
-        {activeTab !== 'admin' && <AnimatedRoyalBackdrop preferences={screenPrefs} />}
+        {/* Global Animated Backdrop visible on user pages */}
+        {activeTab !== 'admin' && (
+          <AnimatedRoyalBackdrop
+            preferences={screenPrefs}
+            discountEnabled={Boolean(db.settings.discountEnabled)}
+          />
+        )}
 
         {/* Portal Toast Viewport: Always rendered at z-[9999] on document.body, never behind header or bottom nav */}
         <ToastViewport hasHeader={activeTab !== 'live_chat' && !hideNavigationChrome} />
@@ -600,6 +611,8 @@ export default function App() {
                 activeTab={activeTab}
                 onSelectTab={handleNavigate}
                 onOpenUploadProof={() => setIsProofUploadOpen(true)}
+                discountEnabled={Boolean(db.settings.discountEnabled)}
+                discountPercent={db.settings.discountPercent || 10}
               />
             )}
 

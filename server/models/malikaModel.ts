@@ -17,6 +17,7 @@ export interface AppUserDto {
   isTeamLeader: boolean;
   isAccountBlocked: boolean;
   isChatBlocked: boolean;
+  isAiChatActive: boolean;
   referralCode: string;
   referredByCode: string | null;
   joinedViaLink: boolean;
@@ -82,6 +83,7 @@ export function mapUserRow(r: RowDataPacket): AppUserDto {
     isTeamLeader: Boolean(r.is_team_leader),
     isAccountBlocked: Boolean(r.is_account_blocked),
     isChatBlocked: Boolean(r.is_chat_blocked),
+    isAiChatActive: r.is_ai_chat_active === undefined || r.is_ai_chat_active === null ? true : Boolean(r.is_ai_chat_active),
     referralCode: String(r.referral_code),
     referredByCode: r.referred_by_code ? String(r.referred_by_code) : null,
     joinedViaLink: Boolean(r.joined_via_link),
@@ -323,7 +325,12 @@ export function mapChatRow(r: RowDataPacket, usersById?: Map<string, AppUserDto>
     id: String(r.id),
     threadUserId,
     threadUserName: owner?.name || String(r.thread_user_name || r.sender_name || 'User'),
-    senderRole: r.sender_role === 'admin' ? ('admin' as const) : ('user' as const),
+    senderRole:
+      r.sender_role === 'admin'
+        ? ('admin' as const)
+        : r.sender_role === 'ai'
+        ? ('ai' as const)
+        : ('user' as const),
     senderName: String(r.sender_name || 'User'),
     text: String(r.text || ''),
     imageUrl: r.image_url ? String(r.image_url) : undefined,
@@ -915,7 +922,7 @@ export async function persistStateMutation(
             String(c.id),
             String(c.threadUserId),
             String(c.threadUserName || c.senderName || 'User'),
-            c.senderRole === 'admin' ? 'admin' : 'user',
+            c.senderRole === 'admin' ? 'admin' : c.senderRole === 'ai' ? 'ai' : 'user',
             String(c.senderName || 'Admin'),
             String(c.text || ''),
             c.imageUrl ? String(c.imageUrl) : null,

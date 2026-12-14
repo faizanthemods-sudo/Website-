@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AI_BACKGROUNDS } from '../lib/assets';
 import { getCachedAssetSrc } from '../lib/assetCache';
 import { sanitizeUrl, uploadImageToImgBB } from '../lib/imgbb';
@@ -102,6 +103,198 @@ const ActivePlanCompactCard: React.FC<{ up: UserPlan }> = ({ up }) => {
   );
 };
 
+interface DashboardNoticeModalProps {
+  isOpen: boolean;
+  db: AppDatabase;
+  onClose: () => void;
+  onGoToPlans: () => void;
+}
+
+const DashboardNoticeModal: React.FC<DashboardNoticeModalProps> = ({
+  isOpen,
+  db,
+  onClose,
+  onGoToPlans,
+}) => {
+  if (!isOpen || typeof document === 'undefined') return null;
+
+  const isOffer = Boolean(db.settings.discountEnabled);
+  const discountPct = db.settings.discountPercent || 10;
+  const activePlans = db.plans.filter((p) => p.isActive);
+  const minPlanPrice = activePlans.length
+    ? Math.min(...activePlans.map((p) => p.price))
+    : db.settings.minDeposit;
+  const discountedStartPrice = Math.max(
+    1,
+    Math.round(minPlanPrice * (1 - discountPct / 100))
+  );
+  const activeWithdrawCount = db.paymentMethods.filter((m) => m.isAvailable).length;
+
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[8200] bg-black/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={isOffer ? 'Special Plan Discount Offer' : 'Platform Official Notice'}
+        onClick={(e) => e.stopPropagation()}
+        className={`w-full max-w-md rounded-3xl overflow-hidden shadow-2xl border-2 page-enter ${
+          isOffer
+            ? 'border-[#FDE047] bg-gradient-to-br from-[#08392D] via-[#0B2D24] to-[#2B0920]'
+            : 'border-[#FDE68A]/70 bg-gradient-to-br from-[#2B0954] via-[#1C063B] to-[#130329]'
+        }`}
+      >
+        {/* Top Banner */}
+        <div
+          className={`px-5 py-4 flex items-start justify-between gap-3 border-b ${
+            isOffer
+              ? 'bg-gradient-to-r from-rose-700/90 via-amber-500/90 to-emerald-700/90 border-[#FEF08A]/50 text-[#12041C]'
+              : 'bg-gradient-to-r from-[#4C1D95]/90 via-[#6D28D9]/80 to-[#B45309]/80 border-[#FDE68A]/30 text-white'
+          }`}
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="w-11 h-11 rounded-2xl bg-black/25 border border-white/30 flex items-center justify-center shrink-0 text-2xl">
+              {isOffer ? '🎉' : '📢'}
+            </span>
+            <div className="min-w-0">
+              <span
+                className={`inline-block text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full mb-1 ${
+                  isOffer
+                    ? 'bg-[#12041C] text-[#FDE047]'
+                    : 'bg-[#FDE68A] text-[#1E073B]'
+                }`}
+              >
+                {isOffer ? `Limited Time · ${discountPct}% OFF Live` : 'Official Platform Notice'}
+              </span>
+              <h3 className="font-display text-base sm:text-lg font-extrabold leading-tight truncate">
+                {isOffer
+                  ? `Special ${discountPct}% Plan Offer!`
+                  : `${db.settings.platformName} Updates`}
+              </h3>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close notification"
+            className={`w-8 h-8 rounded-full flex items-center justify-center font-bold text-sm cursor-pointer shrink-0 transition-colors ${
+              isOffer
+                ? 'bg-black/25 hover:bg-black/40 text-white'
+                : 'bg-white/15 hover:bg-white/25 text-white'
+            }`}
+          >
+            ✕
+          </button>
+        </div>
+
+        {/* Body Content Synced with Live Platform Settings */}
+        <div className="p-4 sm:p-5 space-y-3.5 text-white">
+          {isOffer ? (
+            <div className="rounded-2xl bg-gradient-to-r from-rose-950/75 via-emerald-950/75 to-amber-950/70 border border-[#FDE047]/60 p-3.5 text-center space-y-1">
+              <p className="text-xs font-bold text-[#FDE047] uppercase tracking-wider">
+                🎊 Celebration Discount Active Now
+              </p>
+              <p className="text-sm sm:text-base font-extrabold text-white">
+                Save <span className="text-[#FDE047]">{discountPct}% OFF</span> on all{' '}
+                {activePlans.length} Investment Plans!
+              </p>
+              <p className="text-xs text-emerald-200 tabular-nums">
+                Starter Plan now{' '}
+                <span className="line-through text-rose-300/85 mr-1">
+                  Rs. {minPlanPrice.toLocaleString()}
+                </span>
+                <span className="font-mono font-extrabold text-[#FDE047] text-sm">
+                  Rs. {discountedStartPrice.toLocaleString()}
+                </span>{' '}
+                with instant first profit!
+              </p>
+            </div>
+          ) : (
+            <p className="text-xs sm:text-sm text-purple-100/95 leading-relaxed">
+              Welcome to <strong className="text-[#FDE68A]">{db.settings.platformName}</strong>.
+              Invest in any verified plan to receive your{' '}
+              <strong className="text-emerald-300">instant first profit</strong> immediately and
+              automated payouts every 24 hours.
+            </p>
+          )}
+
+          {/* Live Platform Rules & Figures Grid */}
+          <div className="grid grid-cols-2 gap-2 text-xs">
+            <div className="rounded-xl bg-black/30 border border-[#FDE68A]/25 px-3 py-2">
+              <p className="text-[10.5px] text-purple-200/80">Welcome Bonus</p>
+              <p className="font-mono font-bold text-sm text-[#FDE68A] tabular-nums">
+                Rs. {db.settings.registrationBonus.toLocaleString()}
+              </p>
+            </div>
+
+            <div className="rounded-xl bg-black/30 border border-emerald-400/30 px-3 py-2">
+              <p className="text-[10.5px] text-purple-200/80">WhatsApp Free Reward</p>
+              <p className="font-mono font-bold text-sm text-emerald-300 tabular-nums">
+                Rs. {db.settings.whatsappRewardAmount.toLocaleString()}
+              </p>
+            </div>
+
+            <div className="rounded-xl bg-black/30 border border-[#FDE68A]/25 px-3 py-2">
+              <p className="text-[10.5px] text-purple-200/80">Min Deposit</p>
+              <p className="font-mono font-bold text-sm text-white tabular-nums">
+                Rs. {db.settings.minDeposit.toLocaleString()}
+              </p>
+            </div>
+
+            <div className="rounded-xl bg-black/30 border border-[#FDE68A]/25 px-3 py-2">
+              <p className="text-[10.5px] text-purple-200/80">Min Withdrawal</p>
+              <p className="font-mono font-bold text-sm text-white tabular-nums">
+                Rs. {db.settings.minWithdrawal.toLocaleString()}
+              </p>
+            </div>
+          </div>
+
+          <div className="rounded-xl bg-black/25 border border-[#FDE68A]/25 px-3.5 py-2.5 space-y-1 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-purple-200/85">3-Level Team Commission:</span>
+              <span className="font-mono font-bold text-[#FDE68A] tabular-nums">
+                L1 {db.settings.level1Percent}% · L2 {db.settings.level2Percent}% · L3{' '}
+                {db.settings.level3Percent}%
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-purple-200/85">Withdrawal Gateways:</span>
+              <span className="font-semibold text-emerald-300 tabular-nums">
+                {activeWithdrawCount > 0 ? `${activeWithdrawCount} Active Methods` : 'Instant Admin Payouts'}
+              </span>
+            </div>
+          </div>
+
+          {/* Actions */}
+          <div className="grid grid-cols-2 gap-2.5 pt-1">
+            <button
+              type="button"
+              onClick={onClose}
+              className="py-2.5 px-3 rounded-xl bg-white/10 hover:bg-white/15 border border-white/20 text-xs font-bold text-white cursor-pointer transition-colors"
+            >
+              Got It
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onGoToPlans();
+              }}
+              className="py-2.5 px-3 rounded-xl royal-btn-gold text-xs font-extrabold cursor-pointer shadow-lg"
+            >
+              {isOffer ? `Claim ${discountPct}% OFF →` : 'Explore Plans →'}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+};
+
 export const DashboardHome: React.FC<DashboardHomeProps> = ({
   db,
   currentUser,
@@ -116,6 +309,15 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
   const [taskMsg, setTaskMsg] = useState('');
   const [taskErr, setTaskErr] = useState('');
   const [copiedInvite, setCopiedInvite] = useState(false);
+  const [showNoticeModal, setShowNoticeModal] = useState(false);
+
+  // Trigger Dashboard notification popup 0.50 seconds (500ms) after user lands on Dashboard
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setShowNoticeModal(true);
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   const activePlans = db.userPlans.filter(
     (up) => up.userId === currentUser.id && up.status === 'active'
@@ -291,13 +493,52 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
 
   return (
     <div className="space-y-4 sm:space-y-5 pb-10">
+      <DashboardNoticeModal
+        isOpen={showNoticeModal}
+        db={db}
+        onClose={() => setShowNoticeModal(false)}
+        onGoToPlans={() => onNavigate('plans')}
+      />
+
+      {/* Festive Discount Hero Highlight Banner when Plan Discount Offer is ON */}
+      {db.settings.discountEnabled && (
+        <button
+          type="button"
+          onClick={() => onNavigate('plans')}
+          className="w-full rounded-2xl p-3.5 sm:p-4 bg-gradient-to-r from-rose-700/95 via-amber-500/95 to-emerald-700/95 border border-[#FEF08A] shadow-xl flex items-center justify-between gap-3 text-left cursor-pointer hover:brightness-105 transition"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="w-10 h-10 rounded-xl bg-[#14051F]/25 border border-white/30 flex items-center justify-center text-xl shrink-0">
+              🎊
+            </span>
+            <div className="min-w-0">
+              <p className="text-[11px] font-black uppercase tracking-wider text-[#14051F]">
+                Special Celebration Offer Live!
+              </p>
+              <p className="font-display text-sm sm:text-base font-extrabold text-[#14051F] truncate">
+                Enjoy {db.settings.discountPercent || 10}% OFF on Every Investment Plan Today!
+              </p>
+            </div>
+          </div>
+          <span className="px-3 py-1.5 rounded-xl bg-[#14051F] text-[#FDE047] text-xs font-extrabold whitespace-nowrap shrink-0">
+            Claim Offer →
+          </span>
+        </button>
+      )}
+
       {/* 1. Compact Royal Wealth Hero Card (No Welcome Card Above) */}
       <section
         className={`neon-border-wrap shadow-xl shadow-[#0D0221]/80 ${
           screenPrefs.neonBorders ? '' : 'neon-border-static'
         }`}
       >
-        <div className="neon-border-inner p-4 sm:p-6 text-white relative overflow-hidden bg-gradient-to-br from-[#3D0D74] via-[#4A1285] to-[#1F0640]">
+        <div
+          className={`neon-border-inner p-4 sm:p-6 text-white relative overflow-hidden ${
+            db.settings.discountEnabled
+              ? 'bg-gradient-to-br from-[#0B4637] via-[#0F5240] to-[#3B0D2B]'
+              : 'bg-gradient-to-br from-[#3D0D74] via-[#4A1285] to-[#1F0640]'
+          }`}
+        >
           <img
             src={getCachedAssetSrc(AI_BACKGROUNDS.royalVelvet)}
             alt=""

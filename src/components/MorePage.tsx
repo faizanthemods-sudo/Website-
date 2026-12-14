@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { redeemPromoCodeInDb } from '../lib/store';
+import { redeemPromoCodeApi } from '../lib/api';
+import { generateId, hydrateDatabaseFromServer } from '../lib/store';
 import type { AppDatabase, AppTab, ScreenPreferences, User } from '../types';
 import {
   DashPngIcon,
@@ -129,26 +130,66 @@ export const MorePage: React.FC<MorePageProps> = ({
     window.setTimeout(() => setCopiedCode(false), 1800);
   };
 
-  const handleRedeemPromo = (e: React.FormEvent) => {
+  const handleRedeemPromo = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanCode = promoInput.trim().toUpperCase();
+    if (!cleanCode) {
+      setPromoErr('Please enter a promo code.');
+      return;
+    }
+
     setPromoErr('');
     setPromoMsg('');
     setRedeeming(true);
 
-    const res = redeemPromoCodeInDb(db, currentUser.id, promoInput);
-    setRedeeming(false);
+    try {
+      const res = await redeemPromoCodeApi(cleanCode);
+      if (!res.ok) {
+        const errMsg = res.error || 'Promo code could not be redeemed.';
+        setPromoErr(errMsg);
+        showToast({ type: 'error', title: 'Promo Code Error', message: errMsg });
+        return;
+      }
 
-    if (!res.ok) {
-      setPromoErr(res.error);
-      showToast({ type: 'error', title: 'Promo Code Error', message: res.error });
-      return;
+      const reward = Number(res.rewardAmount ?? 0);
+      const freshDb = await hydrateDatabaseFromServer();
+      if (freshDb) {
+        onUpdateDb(freshDb);
+      } else {
+        onUpdateDb({
+          ...db,
+          users: db.users.map((u) =>
+            u.id === currentUser.id
+              ? {
+                  ...u,
+                  balance: u.balance + reward,
+                  totalEarned: u.totalEarned + reward,
+                  taskRewardEarned: u.taskRewardEarned + reward,
+                }
+              : u
+          ),
+          transactions: [
+            {
+              id: generateId(),
+              userId: currentUser.id,
+              type: 'promo_reward',
+              title: `Promo Code Redeemed (${cleanCode})`,
+              amount: reward,
+              meta: 'Instant Bonus Credit',
+              createdAt: new Date().toISOString(),
+            },
+            ...db.transactions,
+          ],
+        });
+      }
+
+      const msg = `Promo code redeemed! +Rs. ${reward.toLocaleString()} credited to your wallet.`;
+      setPromoMsg(msg);
+      showToast({ type: 'success', title: 'Promo Redeemed', message: msg });
+      setPromoInput('');
+    } finally {
+      setRedeeming(false);
     }
-
-    onUpdateDb(res.db);
-    const msg = `Promo code redeemed! +Rs. ${res.rewardAmount.toLocaleString()} credited to your wallet.`;
-    setPromoMsg(msg);
-    showToast({ type: 'success', title: 'Promo Redeemed', message: msg });
-    setPromoInput('');
   };
 
   const statusTone = (status: 'pending' | 'approved' | 'rejected') => {

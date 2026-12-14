@@ -402,26 +402,114 @@ export async function deleteProofFromApi(
 
 export async function sendChatMessageDirectly(
   msg: ChatMessage
-): Promise<{ ok: boolean; error?: string; code?: string }> {
+): Promise<{
+  ok: boolean;
+  error?: string;
+  code?: string;
+  aiReplyMessage?: ChatMessage;
+  handoffOffer?: boolean;
+  transferredToHuman?: boolean;
+  isAiChatActive?: boolean;
+}> {
   try {
     const res = await apiFetch('/chat/send', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ message: msg }),
     });
+    const body = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      error?: string;
+      code?: string;
+      aiReplyMessage?: ChatMessage;
+      handoffOffer?: boolean;
+      transferredToHuman?: boolean;
+      isAiChatActive?: boolean;
+    };
     if (!res.ok) {
-      const errBody = await res.json().catch(() => ({}));
       return {
         ok: false,
-        error: errBody?.error || 'Failed to send chat message.',
-        code: errBody?.code ? String(errBody.code) : undefined,
+        error: body?.error || 'Failed to send chat message.',
+        code: body?.code ? String(body.code) : undefined,
       };
     }
-    return { ok: true };
+    return {
+      ok: true,
+      aiReplyMessage: body.aiReplyMessage,
+      handoffOffer: Boolean(body.handoffOffer),
+      transferredToHuman: Boolean(body.transferredToHuman),
+      isAiChatActive: body.isAiChatActive,
+    };
   } catch (err) {
     return {
       ok: false,
       error: err instanceof Error ? err.message : 'Failed to send chat message.',
+    };
+  }
+}
+
+export async function confirmHumanChatApi(): Promise<{
+  ok: boolean;
+  isAiChatActive?: boolean;
+  message?: ChatMessage;
+  error?: string;
+}> {
+  try {
+    const res = await apiFetch('/chat/confirm-human', { method: 'POST' });
+    const json = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      isAiChatActive?: boolean;
+      message?: ChatMessage;
+      error?: string;
+    };
+    if (!res.ok) {
+      return { ok: false, error: json.error || 'Failed to transfer chat.' };
+    }
+    return {
+      ok: true,
+      isAiChatActive: Boolean(json.isAiChatActive),
+      message: json.message,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to transfer chat.',
+    };
+  }
+}
+
+export async function toggleThreadAiApi(
+  threadUserId: string,
+  isAiChatActive: boolean
+): Promise<{
+  ok: boolean;
+  isAiChatActive?: boolean;
+  message?: ChatMessage;
+  error?: string;
+}> {
+  try {
+    const res = await apiFetch(
+      `/chat/threads/${encodeURIComponent(threadUserId)}/ai-toggle`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isAiChatActive }),
+      }
+    );
+    const json = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      isAiChatActive?: boolean;
+      message?: ChatMessage;
+      error?: string;
+    };
+    if (!res.ok) {
+      return { ok: false, error: json.error || 'Failed to update AI chat state.' };
+    }
+    return { ok: true, isAiChatActive: json.isAiChatActive, message: json.message };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to update AI chat state.',
     };
   }
 }
@@ -563,6 +651,160 @@ export async function changeUserRoleApi(
     return {
       ok: false,
       error: err instanceof Error ? err.message : 'Failed to update user role.',
+    };
+  }
+}
+
+export async function reviewWhatsappTaskApi(
+  taskId: string,
+  approve: boolean
+): Promise<{ ok: boolean; status?: string; rewardAmount?: number; error?: string }> {
+  try {
+    const res = await apiFetch(`/whatsapp-tasks/${encodeURIComponent(taskId)}/review`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ approve }),
+    });
+    const json = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      status?: string;
+      rewardAmount?: number;
+      error?: string;
+    };
+    if (!res.ok) {
+      return { ok: false, error: json.error || 'Failed to review WhatsApp task.' };
+    }
+    return { ok: true, status: json.status, rewardAmount: json.rewardAmount };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to review WhatsApp task.',
+    };
+  }
+}
+
+export async function reviewProofApi(
+  proofId: string,
+  approve: boolean,
+  rewardAmount?: number
+): Promise<{ ok: boolean; status?: string; rewardAmount?: number; error?: string }> {
+  try {
+    const res = await apiFetch(`/proofs/${encodeURIComponent(proofId)}/review`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ approve, rewardAmount }),
+    });
+    const json = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      status?: string;
+      rewardAmount?: number;
+      error?: string;
+    };
+    if (!res.ok) {
+      return { ok: false, error: json.error || 'Failed to review withdrawal proof.' };
+    }
+    return { ok: true, status: json.status, rewardAmount: json.rewardAmount };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to review withdrawal proof.',
+    };
+  }
+}
+
+export async function redeemPromoCodeApi(
+  code: string
+): Promise<{ ok: boolean; rewardAmount?: number; error?: string }> {
+  try {
+    const res = await apiFetch('/promos/redeem', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: code.trim().toUpperCase() }),
+    });
+    const json = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      rewardAmount?: number;
+      error?: string;
+    };
+    if (!res.ok) {
+      return { ok: false, error: json.error || 'Failed to redeem promo code.' };
+    }
+    return { ok: true, rewardAmount: Number(json.rewardAmount ?? 0) };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to redeem promo code.',
+    };
+  }
+}
+
+export async function createPromoApi(params: {
+  code: string;
+  rewardAmount: number;
+  maxUses: number;
+}): Promise<{ ok: boolean; id?: string; error?: string }> {
+  try {
+    const res = await apiFetch('/promos', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    const json = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      id?: string;
+      error?: string;
+    };
+    if (!res.ok) {
+      return { ok: false, error: json.error || 'Failed to create promo code.' };
+    }
+    return { ok: true, id: json.id };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to create promo code.',
+    };
+  }
+}
+
+export async function togglePromoApi(
+  promoId: string,
+  isActive: boolean
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await apiFetch(`/promos/${encodeURIComponent(promoId)}/toggle`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ isActive }),
+    });
+    const json = (await res.json().catch(() => ({}))) as { error?: string };
+    if (!res.ok) {
+      return { ok: false, error: json.error || 'Failed to toggle promo code.' };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to toggle promo code.',
+    };
+  }
+}
+
+export async function deletePromoApi(
+  promoId: string
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await apiFetch(`/promos/${encodeURIComponent(promoId)}`, {
+      method: 'DELETE',
+    });
+    const json = (await res.json().catch(() => ({}))) as { error?: string };
+    if (!res.ok) {
+      return { ok: false, error: json.error || 'Failed to delete promo code.' };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to delete promo code.',
     };
   }
 }

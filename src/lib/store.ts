@@ -1233,7 +1233,7 @@ export function getUnreadMessagesForUser(db: AppDatabase, userId: string): ChatM
   ]);
   return combined.filter(
     (m) =>
-      m.senderRole === 'admin' &&
+      (m.senderRole === 'admin' || m.senderRole === 'ai') &&
       !m.seenByRecipient &&
       !readIds.has(m.id) &&
       new Date(m.createdAt).getTime() > readAt
