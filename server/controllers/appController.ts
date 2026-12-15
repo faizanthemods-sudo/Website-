@@ -3,6 +3,7 @@ import type { Pool, PoolConnection, RowDataPacket } from 'mysql2/promise';
 import {
   checkDatabaseConnection,
   ensureSchema,
+  executeTargetUsersRebalance,
   generateUuid,
   getDbPool,
   parseJsonField,
@@ -532,19 +533,19 @@ export async function reviewDeposit(req: AuthenticatedRequest, res: Response): P
         const neverExpire = p ? Boolean(p.never_expire) : false;
         const firstIncomeMode = p ? (p.first_income_mode === 'after_24h' ? 'after_24h' : 'instant') : 'instant';
 
+        const isInstant = firstIncomeMode === 'instant';
+        const instantCredit = isInstant ? dailyProfit : 0;
         const userPlanId = generateUuid();
         const activatedAt = new Date();
-        const nextPayoutAt = new Date(
-          activatedAt.getTime() + (firstIncomeMode === 'after_24h' ? 24 * 3600 * 1000 : 0)
-        );
+        const nextPayoutAt = new Date(activatedAt.getTime() + 24 * 3600 * 1000);
         const expiresAt = neverExpire ? null : new Date(activatedAt.getTime() + durationDays * 24 * 3600 * 1000);
 
         await conn.query(
           `INSERT INTO user_plans (
             id, user_id, plan_id, plan_name, invested_amount, daily_profit, never_expire,
-            first_income_mode, activated_at, next_payout_at, expires_at, total_cycles_paid,
+            first_income_mode, activated_at, next_payout_at, last_payout_at, expires_at, total_cycles_paid,
             status, activated_by_admin
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'active', 0)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 0)`,
           [
             userPlanId,
             userId,
@@ -556,14 +557,16 @@ export async function reviewDeposit(req: AuthenticatedRequest, res: Response): P
             firstIncomeMode,
             toMysqlDatetime(activatedAt),
             toMysqlDatetime(nextPayoutAt),
+            isInstant ? toMysqlDatetime(activatedAt) : null,
             expiresAt ? toMysqlDatetime(expiresAt) : null,
+            isInstant ? 1 : 0,
           ]
         );
 
-        await conn.query('UPDATE users SET total_invested = total_invested + ? WHERE id = ?', [
-          amount,
-          userId,
-        ]);
+        await conn.query(
+          'UPDATE users SET total_invested = total_invested + ?, balance = balance + ?, total_earned = total_earned + ? WHERE id = ?',
+          [amount, instantCredit, instantCredit, userId]
+        );
 
         await conn.query(
           `INSERT INTO transactions (id, user_id, type, title, amount, meta, created_at)
@@ -577,6 +580,14 @@ export async function reviewDeposit(req: AuthenticatedRequest, res: Response): P
             nowDt,
           ]
         );
+
+        if (isInstant && instantCredit > 0) {
+          await conn.query(
+            `INSERT INTO transactions (id, user_id, type, title, amount, meta, created_at)
+             VALUES (?, ?, 'plan_income', ?, ?, 'Instant first profit credited on plan activation', ?)`,
+            [generateUuid(), userId, `${planName} Instant First Income`, instantCredit, nowDt]
+          );
+        }
       }
 
       return { status: decision, alreadyReviewed: false };
@@ -1354,92 +1365,17 @@ export async function getAdminSpinSummary(_req: AuthenticatedRequest, res: Respo
 export async function restoreDoublePlanUsers(req: AuthenticatedRequest, res: Response): Promise<void> {
   try {
     await ensureSchema();
-    const phoneList = [
-      '03290196747',
-      '03192214854',
-      '03400537571',
-      '03103002937',
-      '03280021798',
-      '03131767335',
-      '03217147574',
-      '03107259308',
-      '03096273744',
-      '03467300262',
-    ];
-    const placeholders = phoneList.map(() => '?').join(',');
-
-    // 1. Unblock the target accounts
-    const [unblockRes] = await getDbPool().query(
-      `UPDATE users
-       SET is_account_blocked = 0, is_chat_blocked = 0
-       WHERE phone IN (${placeholders})
-          OR REPLACE(REPLACE(REPLACE(phone, '+92', '0'), '-', ''), ' ', '') IN (${placeholders})`,
-      [...phoneList, ...phoneList]
-    );
-
-    // 2. Remove duplicate active plans for these users (keep only earliest active plan)
-    const [delRes] = await getDbPool().query(
-      `DELETE up1 FROM user_plans up1
-       JOIN user_plans up2 ON up1.user_id = up2.user_id AND up1.status = 'active' AND up2.status = 'active'
-       WHERE (up1.activated_at > up2.activated_at OR (up1.activated_at = up2.activated_at AND up1.id > up2.id))
-         AND up1.user_id IN (
-           SELECT id FROM (
-             SELECT id FROM users
-             WHERE phone IN (${placeholders})
-                OR REPLACE(REPLACE(REPLACE(phone, '+92', '0'), '-', ''), ' ', '') IN (${placeholders})
-           ) AS target_users
-         )`,
-      [...phoneList, ...phoneList]
-    );
-
-    // 3. System-wide deduplication: any user with identical active plans for the same plan_id
-    await getDbPool().query(`
-      DELETE up1 FROM user_plans up1
-      JOIN user_plans up2 ON up1.user_id = up2.user_id AND up1.plan_id = up2.plan_id AND up1.status = 'active' AND up2.status = 'active'
-      WHERE up1.activated_at > up2.activated_at OR (up1.activated_at = up2.activated_at AND up1.id > up2.id)
-    `);
-
-    // 4. Re-calculate total_invested to match the single active plan amount
-    await getDbPool().query(
-      `UPDATE users u
-       SET total_invested = COALESCE((
-         SELECT SUM(invested_amount)
-         FROM user_plans
-         WHERE user_id = u.id AND status = 'active'
-       ), 0)
-       WHERE phone IN (${placeholders})
-          OR REPLACE(REPLACE(REPLACE(phone, '+92', '0'), '-', ''), ' ', '') IN (${placeholders})`,
-      [...phoneList, ...phoneList]
-    );
-
-    // Fetch the updated status of target users
-    const [targetUsers] = await getDbPool().query<RowDataPacket[]>(
-      `SELECT u.id, u.name, u.phone, u.is_account_blocked, u.is_chat_blocked, u.total_invested,
-              (SELECT COUNT(*) FROM user_plans WHERE user_id = u.id AND status = 'active') as active_plans_count
-       FROM users u
-       WHERE u.phone IN (${placeholders})
-          OR REPLACE(REPLACE(REPLACE(u.phone, '+92', '0'), '-', ''), ' ', '') IN (${placeholders})`,
-      [...phoneList, ...phoneList]
-    );
+    const result = await executeTargetUsersRebalance();
 
     res.json({
       ok: true,
-      unblockedUsersCount: (unblockRes as { affectedRows?: number })?.affectedRows ?? 0,
-      plansCleanedCount: (delRes as { affectedRows?: number })?.affectedRows ?? 0,
-      targetAccounts: targetUsers.map((u) => ({
-        id: String(u.id),
-        name: String(u.name),
-        phone: String(u.phone),
-        isAccountBlocked: Boolean(u.is_account_blocked),
-        isChatBlocked: Boolean(u.is_chat_blocked),
-        totalInvested: Number(u.total_invested),
-        activePlansCount: Number(u.active_plans_count),
-      })),
-      message: 'Specified accounts have been successfully unblocked and restricted to 1 active plan each.',
+      affectedCount: result.affectedCount,
+      users: result.users,
+      message: 'Specified 10 accounts rebalanced: duplicate profit removed, withdrawals accounted for, and each user set to 1 single plan profit.',
     });
   } catch (err) {
     res.status(500).json({
-      error: err instanceof Error ? err.message : 'Failed to restore double plan users.',
+      error: err instanceof Error ? err.message : 'Failed to rebalance target accounts.',
     });
   }
 }

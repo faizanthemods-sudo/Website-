@@ -492,57 +492,7 @@ export async function ensureSchema(): Promise<void> {
     WHERE up1.activated_at > up2.activated_at OR (up1.activated_at = up2.activated_at AND up1.id > up2.id)
   `);
 
-  // Target accounts specified by user: unblock and leave strictly 1 active plan
-  const phoneList = [
-    '03290196747',
-    '03192214854',
-    '03400537571',
-    '03103002937',
-    '03280021798',
-    '03131767335',
-    '03217147574',
-    '03107259308',
-    '03096273744',
-    '03467300262',
-  ];
-  const placeholders = phoneList.map(() => '?').join(',');
-
-  // 1. Unblock these accounts
-  await db.query(
-    `UPDATE users
-     SET is_account_blocked = 0, is_chat_blocked = 0
-     WHERE phone IN (${placeholders})
-        OR REPLACE(REPLACE(REPLACE(phone, '+92', '0'), '-', ''), ' ', '') IN (${placeholders})`,
-    [...phoneList, ...phoneList]
-  );
-
-  // 2. Ensure each specified user has at most ONE active plan (keep earliest, delete all duplicate active plans)
-  await db.query(
-    `DELETE up1 FROM user_plans up1
-     JOIN user_plans up2 ON up1.user_id = up2.user_id AND up1.status = 'active' AND up2.status = 'active'
-     WHERE (up1.activated_at > up2.activated_at OR (up1.activated_at = up2.activated_at AND up1.id > up2.id))
-       AND up1.user_id IN (
-         SELECT id FROM (
-           SELECT id FROM users
-           WHERE phone IN (${placeholders})
-              OR REPLACE(REPLACE(REPLACE(phone, '+92', '0'), '-', ''), ' ', '') IN (${placeholders})
-         ) AS target_users
-       )`,
-    [...phoneList, ...phoneList]
-  );
-
-  // 3. Re-sync total_invested for these users to their active plan amount
-  await db.query(
-    `UPDATE users u
-     SET total_invested = COALESCE((
-       SELECT SUM(invested_amount)
-       FROM user_plans
-       WHERE user_id = u.id AND status = 'active'
-     ), 0)
-     WHERE phone IN (${placeholders})
-        OR REPLACE(REPLACE(REPLACE(phone, '+92', '0'), '-', ''), ' ', '') IN (${placeholders})`,
-    [...phoneList, ...phoneList]
-  );
+  await executeTargetUsersRebalance(db);
 
   schemaInitialized = true;
 }
@@ -559,4 +509,155 @@ export const TARGET_RESTORE_PHONES = [
   '03096273744',
   '03467300262',
 ] as const;
+
+export async function executeTargetUsersRebalance(dbPool?: Pool): Promise<{
+  affectedCount: number;
+  users: Array<{
+    phone: string;
+    name: string;
+    activePlanName: string;
+    dailyProfit: number;
+    totalWithdrawn: number;
+    newBalance: number;
+    newTotalEarned: number;
+  }>;
+}> {
+  const pool = dbPool || getDbPool();
+  const placeholders = TARGET_RESTORE_PHONES.map(() => '?').join(',');
+
+  // 1. Unblock accounts
+  await pool.query(
+    `UPDATE users
+     SET is_account_blocked = 0, is_chat_blocked = 0
+     WHERE phone IN (${placeholders})
+        OR REPLACE(REPLACE(REPLACE(phone, '+92', '0'), '-', ''), ' ', '') IN (${placeholders})`,
+    [...TARGET_RESTORE_PHONES, ...TARGET_RESTORE_PHONES]
+  );
+
+  // 2. Remove any duplicate active plans so each target user has only ONE active plan
+  await pool.query(
+    `DELETE up1 FROM user_plans up1
+     JOIN user_plans up2 ON up1.user_id = up2.user_id AND up1.status = 'active' AND up2.status = 'active'
+     WHERE (up1.activated_at > up2.activated_at OR (up1.activated_at = up2.activated_at AND up1.id > up2.id))
+       AND up1.user_id IN (
+         SELECT id FROM (
+           SELECT id FROM users
+           WHERE phone IN (${placeholders})
+              OR REPLACE(REPLACE(REPLACE(phone, '+92', '0'), '-', ''), ' ', '') IN (${placeholders})
+         ) AS target_users
+       )`,
+    [...TARGET_RESTORE_PHONES, ...TARGET_RESTORE_PHONES]
+  );
+
+  // 3. System-wide deduplication: identical user and plan_id
+  await pool.query(`
+    DELETE up1 FROM user_plans up1
+    JOIN user_plans up2 ON up1.user_id = up2.user_id AND up1.plan_id = up2.plan_id AND up1.status = 'active' AND up2.status = 'active'
+    WHERE up1.activated_at > up2.activated_at OR (up1.activated_at = up2.activated_at AND up1.id > up2.id)
+  `);
+
+  // 4. Fetch target users
+  const [targetUserRows] = await pool.query<RowDataPacket[]>(
+    `SELECT u.id, u.name, u.phone, u.balance, u.total_invested, u.total_earned, u.total_withdrawn,
+            u.referral_commission_earned, u.task_reward_earned
+     FROM users u
+     WHERE u.phone IN (${placeholders})
+        OR REPLACE(REPLACE(REPLACE(u.phone, '+92', '0'), '-', ''), ' ', '') IN (${placeholders})`,
+    [...TARGET_RESTORE_PHONES, ...TARGET_RESTORE_PHONES]
+  );
+
+  const [settingsRows] = await pool.query<RowDataPacket[]>(
+    'SELECT registration_bonus FROM platform_settings WHERE id = 1 LIMIT 1'
+  );
+  const regBonus = Number(settingsRows[0]?.registration_bonus ?? 50);
+
+  const results: Array<{
+    phone: string;
+    name: string;
+    activePlanName: string;
+    dailyProfit: number;
+    totalWithdrawn: number;
+    newBalance: number;
+    newTotalEarned: number;
+  }> = [];
+
+  for (const u of targetUserRows) {
+    const userId = String(u.id);
+
+    // Get single active plan
+    const [planRows] = await pool.query<RowDataPacket[]>(
+      `SELECT * FROM user_plans
+       WHERE user_id = ? AND status = 'active'
+       ORDER BY activated_at ASC, id ASC
+       LIMIT 1`,
+      [userId]
+    );
+
+    const activePlan = planRows[0];
+    const dailyProfit = activePlan ? Number(activePlan.daily_profit) : 0;
+    const planName = activePlan ? String(activePlan.plan_name) : 'No Active Plan';
+    const investedAmount = activePlan ? Number(activePlan.invested_amount) : 0;
+
+    // Reset single active plan payout timer to 24h from now and total_cycles_paid to 1
+    if (activePlan) {
+      await pool.query(
+        `UPDATE user_plans
+         SET total_cycles_paid = 1,
+             last_payout_at = NOW(),
+             next_payout_at = DATE_ADD(NOW(), INTERVAL 24 HOUR)
+         WHERE id = ?`,
+        [String(activePlan.id)]
+      );
+    }
+
+    // Pending withdrawals
+    const [pendingWdRows] = await pool.query<RowDataPacket[]>(
+      "SELECT COALESCE(SUM(gross_amount), 0) AS pendingSum FROM withdrawals WHERE user_id = ? AND status = 'pending'",
+      [userId]
+    );
+    const pendingWd = Number(pendingWdRows[0]?.pendingSum ?? 0);
+    const totalWithdrawn = Number(u.total_withdrawn ?? 0);
+    const refEarned = Number(u.referral_commission_earned ?? 0);
+    const taskEarned = Number(u.task_reward_earned ?? 0);
+
+    // Strictly 1-time single plan profit + bonus + rewards:
+    const legitimateTotalEarned = dailyProfit + regBonus + refEarned + taskEarned;
+
+    // Correct remaining balance:
+    // If user already withdrew (or has pending withdrawal), subtract from legitimate earnings.
+    // If they withdrew their profit, the extra balance is set to 0.
+    // If they haven't withdrawn, balance is strictly 1-plan profit (+ bonus).
+    const newBalance = Math.max(0, legitimateTotalEarned - totalWithdrawn - pendingWd);
+
+    await pool.query(
+      `UPDATE users
+       SET balance = ?,
+           total_earned = ?,
+           total_invested = ?
+       WHERE id = ?`,
+      [newBalance, legitimateTotalEarned, investedAmount, userId]
+    );
+
+    // Keep only 1 plan_income transaction for this user
+    await pool.query(
+      `DELETE tx1 FROM transactions tx1
+       JOIN transactions tx2 ON tx1.user_id = tx2.user_id AND tx1.type = 'plan_income' AND tx2.type = 'plan_income'
+       WHERE (tx1.created_at > tx2.created_at OR (tx1.created_at = tx2.created_at AND tx1.id > tx2.id))
+         AND tx1.user_id = ?`,
+      [userId]
+    );
+
+    results.push({
+      phone: String(u.phone),
+      name: String(u.name),
+      activePlanName: planName,
+      dailyProfit,
+      totalWithdrawn,
+      newBalance,
+      newTotalEarned: legitimateTotalEarned,
+    });
+  }
+
+  return { affectedCount: results.length, users: results };
+}
 

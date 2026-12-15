@@ -685,16 +685,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       if (!res.ok) {
         showToast({
           type: 'error',
-          title: 'Restore Failed',
-          message: res.error || 'Failed to restore double plan accounts.',
+          title: 'Fix Failed',
+          message: res.error || 'Failed to rebalance double profit accounts.',
         });
         return;
       }
 
       showToast({
         type: 'success',
-        title: 'Target Accounts Restored',
-        message: res.message || '10 accounts unblocked and restricted to 1 active plan each.',
+        title: 'Profit Rebalanced (1 Plan Each)',
+        message: '10 users ka extra double profit remove krke legitimate single-plan balance set kr diya gaya hai.',
       });
 
       const fresh = await pullRemoteState(db.settings);
@@ -2401,68 +2401,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       {/* ACTIVE PLANS SECTION */}
       {section === 'active_plans' && (
         <div className="space-y-6">
-          {/* Double Plan Accounts Unblock & 1-Plan Recovery Card */}
-          <div className="royal-glass-card rounded-3xl p-5 border border-emerald-400/30 bg-emerald-950/30 space-y-3">
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="royal-glass-card rounded-3xl p-5 sm:p-6 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
-                <h3 className="font-bold text-sm text-emerald-300 flex items-center gap-2">
-                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
-                  Double Plan Accounts Restored (1 Active Plan Each)
-                </h3>
-                <p className="text-xs text-emerald-100/80 mt-1 max-w-2xl leading-relaxed">
-                  The 10 reported banned accounts have been unblocked with all duplicate plans removed so only 1 active plan remains in the database.
+                <h2 className="font-display font-bold text-lg text-[#FDE68A]">
+                  Direct Plan Activation (User vs Leader)
+                </h2>
+                <p className="text-xs text-purple-200 mt-0.5">
+                  Search user by phone number, select a plan, and choose User (no commission) or Leader (24h target cron).
                 </p>
-                <div className="flex flex-wrap gap-1.5 mt-2 font-mono text-[11px] text-emerald-200">
-                  {[
-                    '03290196747',
-                    '03192214854',
-                    '03400537571',
-                    '03103002937',
-                    '03280021798',
-                    '03131767335',
-                    '03217147574',
-                    '03107259308',
-                    '03096273744',
-                    '03467300262',
-                  ].map((ph) => {
-                    const u = db.users.find(
-                      (usr) => usr.phone.replace(/[\s\-()]/g, '').replace('+92', '0') === ph
-                    );
-                    const isBlocked = u ? u.isAccountBlocked : false;
-                    return (
-                      <span
-                        key={ph}
-                        className={`px-2 py-0.5 rounded-md border text-[10px] ${
-                          isBlocked
-                            ? 'bg-rose-900/40 border-rose-500/40 text-rose-300'
-                            : 'bg-emerald-900/40 border-emerald-500/40 text-emerald-300'
-                        }`}
-                      >
-                        {ph} {isBlocked ? '· Blocked' : '✓ Unblocked (1 Plan)'}
-                      </span>
-                    );
-                  })}
-                </div>
               </div>
+
+              {/* Dedicated Fix 10 Users Double Profit Button */}
               <button
                 type="button"
                 disabled={restoringUsers}
                 onClick={handleRestoreDoublePlanUsers}
-                className="royal-sheen-btn px-4 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-white font-bold text-xs shadow-md cursor-pointer shrink-0 disabled:opacity-50"
+                className="royal-sheen-btn px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-[#1E0B36] font-bold text-xs shadow-md cursor-pointer shrink-0 disabled:opacity-50 flex items-center gap-1.5 self-start sm:self-auto"
+                title="10 users ka double profit remove karein aur legitimate single profit balance set karein"
               >
-                {restoringUsers ? 'Syncing...' : 'Sync & Unblock 10 Accounts'}
+                <RoyalSvg kind="check" className="w-4 h-4" />
+                {restoringUsers ? 'Fixing Profits...' : 'Fix 10 Users Double Profit'}
               </button>
-            </div>
-          </div>
-
-          <div className="royal-glass-card rounded-3xl p-5 sm:p-6 space-y-5">
-            <div>
-              <h2 className="font-display font-bold text-lg text-[#FDE68A]">
-                Direct Plan Activation (User vs Leader)
-              </h2>
-              <p className="text-xs text-purple-200 mt-0.5">
-                Search user by phone number, select a plan, and choose User (no commission) or Leader (24h target cron).
-              </p>
             </div>
 
             <form onSubmit={handleActivateAdminPlan} className="space-y-4">
