@@ -7,7 +7,9 @@ import type {
   PlatformSettings,
   SpinPlayResponse,
   SpinStatusResponse,
+  Transaction,
   User,
+  UserPlan,
 } from '../types';
 
 function resolveApiBaseUrl(): string {
@@ -69,6 +71,22 @@ let lastDiagnostics: BackendSyncDiagnostics = {
 
 export function getBackendDiagnostics(): BackendSyncDiagnostics {
   return lastDiagnostics;
+}
+
+let inFlightPushCount = 0;
+let lastRemoteMutationAt = 0;
+let pushQueuePromise: Promise<boolean> = Promise.resolve(true);
+
+export function markRemoteSyncMutation(): void {
+  lastRemoteMutationAt = Date.now();
+}
+
+export function hasPendingRemoteSync(): boolean {
+  return inFlightPushCount > 0;
+}
+
+export function getLastRemoteMutationAt(): number {
+  return lastRemoteMutationAt;
 }
 
 async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
@@ -347,41 +365,110 @@ export async function pullRemoteState(defaultSettings: PlatformSettings): Promis
   }
 }
 
+function buildStateSyncPayload(db: AppDatabase, prevDb?: AppDatabase | null) {
+  if (!prevDb) {
+    return { db };
+  }
+
+  const prevUsersById = new Map((prevDb.users || []).map((u) => [u.id, u]));
+  const changedUserIds: string[] = [];
+  for (const u of db.users || []) {
+    const prevU = prevUsersById.get(u.id);
+    if (
+      !prevU ||
+      prevU.name !== u.name ||
+      prevU.phone !== u.phone ||
+      prevU.role !== u.role ||
+      prevU.isTeamLeader !== u.isTeamLeader ||
+      prevU.isAccountBlocked !== u.isAccountBlocked ||
+      prevU.isChatBlocked !== u.isChatBlocked ||
+      prevU.referralCode !== u.referralCode ||
+      prevU.referredByCode !== u.referredByCode ||
+      prevU.joinedViaLink !== u.joinedViaLink ||
+      prevU.balance !== u.balance ||
+      prevU.totalInvested !== u.totalInvested ||
+      prevU.totalEarned !== u.totalEarned ||
+      prevU.totalWithdrawn !== u.totalWithdrawn ||
+      prevU.referralCommissionEarned !== u.referralCommissionEarned ||
+      prevU.taskRewardEarned !== u.taskRewardEarned ||
+      prevU.whatsappRewardStatus !== u.whatsappRewardStatus ||
+      prevU.whatsappScreenshotUrl !== u.whatsappScreenshotUrl ||
+      prevU.boundMethodName !== u.boundMethodName ||
+      prevU.boundAccountNumber !== u.boundAccountNumber ||
+      prevU.boundHolderName !== u.boundHolderName
+    ) {
+      changedUserIds.push(u.id);
+    }
+  }
+
+  const diffDeletedIds = <T extends { id: string }>(prevArr: T[] | undefined, nextArr: T[] | undefined): string[] => {
+    if (!Array.isArray(prevArr) || prevArr.length === 0) return [];
+    const nextIds = new Set((nextArr || []).map((item) => item.id));
+    return prevArr.filter((item) => !nextIds.has(item.id)).map((item) => item.id);
+  };
+
+  return {
+    db,
+    changedUserIds,
+    deletedIds: {
+      plans: diffDeletedIds(prevDb.plans, db.plans),
+      paymentMethods: diffDeletedIds(prevDb.paymentMethods, db.paymentMethods),
+      promoCodes: diffDeletedIds(prevDb.promoCodes, db.promoCodes),
+      proofs: diffDeletedIds(prevDb.proofs, db.proofs),
+      userPlans: diffDeletedIds(prevDb.userPlans, db.userPlans),
+    },
+  };
+}
+
 export async function pushRemoteState(
   db: AppDatabase,
   prevDb?: AppDatabase | null
 ): Promise<boolean> {
-  try {
-    const res = await apiFetch('/state', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ db, prevDb }),
-    });
-    if (!res.ok) {
-      const errBody = await res.json().catch(() => ({}));
+  markRemoteSyncMutation();
+  inFlightPushCount += 1;
+
+  const runPush = async (): Promise<boolean> => {
+    try {
+      const payload = buildStateSyncPayload(db, prevDb);
+      const res = await apiFetch('/state', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        lastDiagnostics = {
+          ...lastDiagnostics,
+          connected: false,
+          permissionDenied: res.status === 403,
+          lastError: errBody?.error ? String(errBody.error) : `HTTP ${res.status}`,
+        };
+        return false;
+      }
+      lastDiagnostics = {
+        ...lastDiagnostics,
+        connected: true,
+        permissionDenied: false,
+        lastError: null,
+      };
+      markRemoteSyncMutation();
+      return true;
+    } catch (err) {
       lastDiagnostics = {
         ...lastDiagnostics,
         connected: false,
-        permissionDenied: res.status === 403,
-        lastError: errBody?.error ? String(errBody.error) : `HTTP ${res.status}`,
+        lastError: err instanceof Error ? err.message : 'Failed to save state',
       };
       return false;
+    } finally {
+      inFlightPushCount = Math.max(0, inFlightPushCount - 1);
+      markRemoteSyncMutation();
     }
-    lastDiagnostics = {
-      ...lastDiagnostics,
-      connected: true,
-      permissionDenied: false,
-      lastError: null,
-    };
-    return true;
-  } catch (err) {
-    lastDiagnostics = {
-      ...lastDiagnostics,
-      connected: false,
-      lastError: err instanceof Error ? err.message : 'Failed to save state',
-    };
-    return false;
-  }
+  };
+
+  const chained = pushQueuePromise.then(runPush, runPush);
+  pushQueuePromise = chained;
+  return chained;
 }
 
 export async function deleteProofFromApi(
@@ -540,6 +627,7 @@ export async function updateAdminUserApi(
   userId: string,
   payload: { name?: string; phone?: string; role?: string; isTeamLeader?: boolean; balance?: number; referralCode?: string; referredByCode?: string | null; password?: string }
 ): Promise<{ ok: boolean; error?: string }> {
+  markRemoteSyncMutation();
   try {
     const res = await apiFetch(`/admin/users/${encodeURIComponent(userId)}`, {
       method: 'PATCH',
@@ -550,11 +638,211 @@ export async function updateAdminUserApi(
     if (!res.ok) {
       return { ok: false, error: json.error || 'Failed to update user.' };
     }
+    markRemoteSyncMutation();
     return { ok: true };
   } catch (err) {
     return {
       ok: false,
       error: err instanceof Error ? err.message : 'Failed to update user.',
+    };
+  }
+}
+
+export async function adjustAdminUserBalanceApi(
+  userId: string,
+  params: { mode: 'plus' | 'cut'; amount: number }
+): Promise<{ ok: boolean; balance?: number; user?: User; transaction?: Transaction; error?: string }> {
+  markRemoteSyncMutation();
+  try {
+    const res = await apiFetch(`/admin/users/${encodeURIComponent(userId)}/balance`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    const json = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      balance?: number;
+      user?: User;
+      transaction?: Transaction;
+      error?: string;
+    };
+    if (!res.ok) {
+      return { ok: false, error: json.error || 'Failed to update user balance.' };
+    }
+    markRemoteSyncMutation();
+    return { ok: true, balance: json.balance, user: json.user, transaction: json.transaction };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to update user balance.',
+    };
+  }
+}
+
+export async function createPlanApi(plan: InvestmentPlan): Promise<{ ok: boolean; id?: string; error?: string }> {
+  markRemoteSyncMutation();
+  try {
+    const res = await apiFetch('/plans', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(plan),
+    });
+    const json = (await res.json().catch(() => ({}))) as { ok?: boolean; id?: string; error?: string };
+    if (!res.ok) {
+      return { ok: false, error: json.error || 'Failed to create investment plan.' };
+    }
+    markRemoteSyncMutation();
+    return { ok: true, id: json.id };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to create investment plan.',
+    };
+  }
+}
+
+export async function updatePlanApi(
+  planId: string,
+  updates: Partial<InvestmentPlan>
+): Promise<{ ok: boolean; error?: string }> {
+  markRemoteSyncMutation();
+  try {
+    const res = await apiFetch(`/plans/${encodeURIComponent(planId)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(updates),
+    });
+    const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+    if (!res.ok) {
+      return { ok: false, error: json.error || 'Failed to update investment plan.' };
+    }
+    markRemoteSyncMutation();
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to update investment plan.',
+    };
+  }
+}
+
+export async function deletePlanApi(planId: string): Promise<{ ok: boolean; error?: string }> {
+  markRemoteSyncMutation();
+  try {
+    const res = await apiFetch(`/plans/${encodeURIComponent(planId)}`, {
+      method: 'DELETE',
+    });
+    const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+    if (!res.ok) {
+      return { ok: false, error: json.error || 'Failed to delete investment plan.' };
+    }
+    markRemoteSyncMutation();
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to delete investment plan.',
+    };
+  }
+}
+
+export async function upsertPaymentMethodApi(
+  method: PaymentMethod
+): Promise<{ ok: boolean; id?: string; error?: string }> {
+  markRemoteSyncMutation();
+  try {
+    const res = await apiFetch('/payment-methods', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(method),
+    });
+    const json = (await res.json().catch(() => ({}))) as { ok?: boolean; id?: string; error?: string };
+    if (!res.ok) {
+      return { ok: false, error: json.error || 'Failed to save payment method.' };
+    }
+    markRemoteSyncMutation();
+    return { ok: true, id: json.id };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to save payment method.',
+    };
+  }
+}
+
+export async function deletePaymentMethodApi(
+  methodId: string
+): Promise<{ ok: boolean; error?: string }> {
+  markRemoteSyncMutation();
+  try {
+    const res = await apiFetch(`/payment-methods/${encodeURIComponent(methodId)}`, {
+      method: 'DELETE',
+    });
+    const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+    if (!res.ok) {
+      return { ok: false, error: json.error || 'Failed to delete payment method.' };
+    }
+    markRemoteSyncMutation();
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to delete payment method.',
+    };
+  }
+}
+
+export async function activateAdminUserPlanApi(params: {
+  userId: string;
+  planId: string;
+  mode: 'direct' | 'standard';
+  planType?: 'user' | 'leader';
+  level1Target?: number;
+  neverExpireOverride?: boolean;
+}): Promise<{ ok: boolean; userPlan?: UserPlan; error?: string }> {
+  markRemoteSyncMutation();
+  try {
+    const res = await apiFetch('/admin/user-plans', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    const json = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      userPlan?: UserPlan;
+      error?: string;
+    };
+    if (!res.ok) {
+      return { ok: false, error: json.error || 'Failed to activate user plan.' };
+    }
+    markRemoteSyncMutation();
+    return { ok: true, userPlan: json.userPlan };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to activate user plan.',
+    };
+  }
+}
+
+export async function deleteAdminUserPlanApi(
+  userPlanId: string
+): Promise<{ ok: boolean; error?: string }> {
+  markRemoteSyncMutation();
+  try {
+    const res = await apiFetch(`/admin/user-plans/${encodeURIComponent(userPlanId)}`, {
+      method: 'DELETE',
+    });
+    const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+    if (!res.ok) {
+      return { ok: false, error: json.error || 'Failed to remove user plan.' };
+    }
+    markRemoteSyncMutation();
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to remove user plan.',
     };
   }
 }
@@ -613,6 +901,7 @@ export async function reviewWhatsappTaskApi(
   taskId: string,
   approve: boolean
 ): Promise<{ ok: boolean; status?: string; rewardAmount?: number; credited?: boolean; error?: string }> {
+  markRemoteSyncMutation();
   try {
     const res = await apiFetch(`/whatsapp-tasks/${encodeURIComponent(taskId)}/review`, {
       method: 'PATCH',
@@ -629,6 +918,7 @@ export async function reviewWhatsappTaskApi(
     if (!res.ok) {
       return { ok: false, error: json.error || 'Failed to review WhatsApp task.' };
     }
+    markRemoteSyncMutation();
     return { ok: true, status: json.status, rewardAmount: json.rewardAmount, credited: json.credited };
   } catch (err) {
     return {
@@ -643,6 +933,7 @@ export async function reviewProofApi(
   approve: boolean,
   rewardAmount?: number
 ): Promise<{ ok: boolean; status?: string; rewardAmount?: number; error?: string }> {
+  markRemoteSyncMutation();
   try {
     const res = await apiFetch(`/proofs/${encodeURIComponent(proofId)}/review`, {
       method: 'PATCH',
@@ -658,6 +949,7 @@ export async function reviewProofApi(
     if (!res.ok) {
       return { ok: false, error: json.error || 'Failed to review withdrawal proof.' };
     }
+    markRemoteSyncMutation();
     return { ok: true, status: json.status, rewardAmount: json.rewardAmount };
   } catch (err) {
     return {
@@ -855,6 +1147,7 @@ export async function reviewDepositApi(
   depositId: string,
   approve: boolean
 ): Promise<{ ok: boolean; status?: string; alreadyReviewed?: boolean; error?: string }> {
+  markRemoteSyncMutation();
   try {
     const res = await apiFetch(`/deposits/${encodeURIComponent(depositId)}/review`, {
       method: 'PATCH',
@@ -870,6 +1163,7 @@ export async function reviewDepositApi(
     if (!res.ok) {
       return { ok: false, error: json.error || 'Failed to review deposit.' };
     }
+    markRemoteSyncMutation();
     return { ok: true, status: json.status, alreadyReviewed: json.alreadyReviewed };
   } catch (err) {
     return {
@@ -883,6 +1177,7 @@ export async function reviewWithdrawalApi(
   withdrawalId: string,
   approve: boolean
 ): Promise<{ ok: boolean; status?: string; alreadyReviewed?: boolean; error?: string }> {
+  markRemoteSyncMutation();
   try {
     const res = await apiFetch(`/withdrawals/${encodeURIComponent(withdrawalId)}/review`, {
       method: 'PATCH',
@@ -898,6 +1193,7 @@ export async function reviewWithdrawalApi(
     if (!res.ok) {
       return { ok: false, error: json.error || 'Failed to review withdrawal.' };
     }
+    markRemoteSyncMutation();
     return { ok: true, status: json.status, alreadyReviewed: json.alreadyReviewed };
   } catch (err) {
     return {

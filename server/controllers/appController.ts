@@ -66,7 +66,7 @@ export async function postAppState(req: AuthenticatedRequest, res: Response): Pr
     res.status(401).json({ error: 'Authentication required.' });
     return;
   }
-  const { db, prevDb } = req.body || {};
+  const { db, prevDb, changedUserIds, deletedIds } = req.body || {};
   if (!db || typeof db !== 'object') {
     res.status(400).json({ error: 'Invalid database payload.' });
     return;
@@ -75,7 +75,11 @@ export async function postAppState(req: AuthenticatedRequest, res: Response): Pr
     await persistStateMutation(
       req.authUser,
       db as Record<string, unknown>,
-      prevDb && typeof prevDb === 'object' ? (prevDb as Record<string, unknown>) : null
+      prevDb && typeof prevDb === 'object' ? (prevDb as Record<string, unknown>) : null,
+      {
+        changedUserIds: Array.isArray(changedUserIds) ? changedUserIds.map(String) : undefined,
+        deletedIds: deletedIds && typeof deletedIds === 'object' ? deletedIds : undefined,
+      }
     );
     res.json({ ok: true });
   } catch (err) {
@@ -1071,6 +1075,298 @@ export async function updateAdminUser(req: AuthenticatedRequest, res: Response):
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update user.' });
+  }
+}
+
+export async function adjustAdminUserBalance(req: AuthenticatedRequest, res: Response): Promise<void> {
+  const id = String(req.params.id || '').trim();
+  const mode = req.body?.mode === 'cut' ? 'cut' : req.body?.mode === 'plus' ? 'plus' : null;
+  const amount = Math.round(Number(req.body?.amount));
+
+  if (!id || !mode || !Number.isFinite(amount) || amount <= 0) {
+    res.status(400).json({ error: 'Valid user id, mode (plus/cut), and positive amount are required.' });
+    return;
+  }
+
+  try {
+    const result = await withTransaction(async (conn) => {
+      const [userRows] = await conn.query<RowDataPacket[]>(
+        'SELECT id, name, balance FROM users WHERE id = ? FOR UPDATE',
+        [id]
+      );
+      if (!userRows.length) {
+        const err = new Error('User not found.');
+        (err as Error & { statusCode?: number }).statusCode = 404;
+        throw err;
+      }
+
+      const currentBalance = Number(userRows[0].balance ?? 0);
+      const nextBalance =
+        mode === 'plus'
+          ? currentBalance + amount
+          : Math.max(0, currentBalance - amount);
+
+      await conn.query('UPDATE users SET balance = ? WHERE id = ?', [nextBalance, id]);
+
+      const txId = generateUuid();
+      const nowDate = new Date();
+      const nowDt = toMysqlDatetime(nowDate);
+      const title =
+        mode === 'plus'
+          ? `Admin Balance Added (+Rs. ${amount.toLocaleString()})`
+          : `Admin Balance Cut (-Rs. ${amount.toLocaleString()})`;
+      const meta = `New balance: Rs. ${nextBalance.toLocaleString()}`;
+
+      await conn.query(
+        `INSERT INTO transactions (id, user_id, type, title, amount, meta, created_at)
+         VALUES (?, ?, 'admin_adjustment', ?, ?, ?, ?)`,
+        [txId, id, title, amount, meta, nowDt]
+      );
+
+      const [updatedRows] = await conn.query<RowDataPacket[]>(
+        `SELECT u.*, p.whatsapp_reward_status, p.whatsapp_screenshot_url,
+                p.bound_method_name, p.bound_account_number, p.bound_holder_name
+         FROM users u
+         LEFT JOIN profiles p ON p.user_id = u.id
+         WHERE u.id = ?
+         LIMIT 1`,
+        [id]
+      );
+
+      return {
+        balance: nextBalance,
+        user: mapUserRow(updatedRows[0]),
+        transaction: {
+          id: txId,
+          userId: id,
+          type: 'admin_adjustment' as const,
+          title,
+          amount,
+          meta,
+          createdAt: nowDate.toISOString(),
+        },
+      };
+    });
+
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    const code = (err as Error & { statusCode?: number }).statusCode || 500;
+    res.status(code).json({
+      error: err instanceof Error ? err.message : 'Failed to update user balance.',
+    });
+  }
+}
+
+export async function activateAdminUserPlan(req: AuthenticatedRequest, res: Response): Promise<void> {
+  const b = req.body || {};
+  const userId = String(b.userId || '').trim();
+  const planId = String(b.planId || '').trim();
+  const mode = b.mode === 'standard' ? 'standard' : 'direct';
+  const planType = b.planType === 'leader' ? 'leader' : 'user';
+  const neverExpireOverride =
+    typeof b.neverExpireOverride === 'boolean' ? b.neverExpireOverride : undefined;
+  const level1TargetInput = Number(b.level1Target);
+
+  if (!userId || !planId) {
+    res.status(400).json({ error: 'userId and planId are required.' });
+    return;
+  }
+
+  try {
+    const result = await withTransaction(async (conn) => {
+      const [[userRows], [planRows], [settingsRows]] = await Promise.all([
+        conn.query<RowDataPacket[]>('SELECT * FROM users WHERE id = ? FOR UPDATE', [userId]),
+        conn.query<RowDataPacket[]>('SELECT * FROM investment_plans WHERE id = ? LIMIT 1', [planId]),
+        conn.query<RowDataPacket[]>('SELECT * FROM platform_settings WHERE id = 1 LIMIT 1'),
+      ]);
+
+      if (!userRows.length) {
+        const err = new Error('Target user not found.');
+        (err as Error & { statusCode?: number }).statusCode = 404;
+        throw err;
+      }
+      if (!planRows.length) {
+        const err = new Error('Investment plan not found.');
+        (err as Error & { statusCode?: number }).statusCode = 404;
+        throw err;
+      }
+
+      const targetUser = userRows[0];
+      const plan = planRows[0];
+      const settings = settingsRows[0] || {};
+
+      const isLeader = mode === 'direct' && planType === 'leader';
+      const isLifetime = mode === 'standard'
+        ? (neverExpireOverride ?? Boolean(plan.never_expire))
+        : Boolean(plan.never_expire);
+      const firstIncomeMode = plan.first_income_mode === 'after_24h' ? 'after_24h' : 'instant';
+      const isInstant = firstIncomeMode === 'instant';
+      const investedAmount = Math.max(0, Number(plan.price) || 0);
+      const dailyProfit = Math.max(0, Number(plan.daily_profit) || 0);
+      const durationDays = Math.max(1, Number(plan.duration_days) || 30);
+
+      const nowMs = Date.now();
+      const nowDate = new Date(nowMs);
+      const nowDt = toMysqlDatetime(nowDate);
+      const dayMs = 24 * 60 * 60 * 1000;
+      const nextPayoutDate = new Date(nowMs + dayMs);
+      const expiresDate = isLifetime ? null : new Date(nowMs + durationDays * dayMs);
+      const teamLeaderTarget = isLeader
+        ? (Number.isFinite(level1TargetInput) && level1TargetInput > 0
+            ? level1TargetInput
+            : Number(settings.team_leader_24h_target ?? 5000))
+        : null;
+      const targetDeadlineDate = isLeader ? new Date(nowMs + dayMs) : null;
+      const userPlanId = generateUuid();
+
+      await conn.query(
+        `INSERT INTO user_plans (
+          id, user_id, plan_id, plan_name, invested_amount, daily_profit, never_expire,
+          first_income_mode, activated_at, next_payout_at, last_payout_at, expires_at,
+          total_cycles_paid, status, activated_by_admin, is_leader_plan,
+          team_leader_target, target_deadline, target_achieved
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 1, ?, ?, ?, 0)`,
+        [
+          userPlanId,
+          userId,
+          planId,
+          String(plan.name),
+          investedAmount,
+          dailyProfit,
+          isLifetime ? 1 : 0,
+          firstIncomeMode,
+          nowDt,
+          toMysqlDatetime(nextPayoutDate),
+          isInstant ? nowDt : null,
+          expiresDate ? toMysqlDatetime(expiresDate) : null,
+          isInstant ? 1 : 0,
+          isLeader ? 1 : 0,
+          teamLeaderTarget,
+          targetDeadlineDate ? toMysqlDatetime(targetDeadlineDate) : null,
+        ]
+      );
+
+      const instantCredit = isInstant ? dailyProfit : 0;
+      await conn.query(
+        `UPDATE users SET
+          total_invested = total_invested + ?,
+          balance = balance + ?,
+          total_earned = total_earned + ?,
+          is_team_leader = IF(? = 1, 1, is_team_leader)
+         WHERE id = ?`,
+        [investedAmount, instantCredit, instantCredit, isLeader ? 1 : 0, userId]
+      );
+
+      if (instantCredit > 0) {
+        const meta =
+          mode === 'direct'
+            ? isLeader
+              ? 'Admin Direct Leader Plan Activation'
+              : 'Admin Direct User Plan Activation'
+            : 'Credited on plan activation';
+        await conn.query(
+          `INSERT INTO transactions (id, user_id, type, title, amount, meta, created_at)
+           VALUES (?, ?, 'plan_income', ?, ?, ?, ?)`,
+          [generateUuid(), userId, `${String(plan.name)} Instant First Income`, instantCredit, meta, nowDt]
+        );
+      }
+
+      if (mode === 'standard') {
+        const rates = [
+          { level: 1, pct: Number(settings.level1_percent ?? 0) },
+          { level: 2, pct: Number(settings.level2_percent ?? 0) },
+          { level: 3, pct: Number(settings.level3_percent ?? 0) },
+        ];
+        const visitedIds = new Set<string>([userId]);
+        let currentRef = targetUser.referred_by_code ? String(targetUser.referred_by_code).trim() : null;
+
+        for (const { level, pct } of rates) {
+          if (!currentRef) break;
+          const [uplineRows] = await conn.query<RowDataPacket[]>(
+            'SELECT id, referred_by_code FROM users WHERE UPPER(TRIM(referral_code)) = UPPER(TRIM(?)) LIMIT 1 FOR UPDATE',
+            [currentRef]
+          );
+          if (!uplineRows.length) break;
+          const upline = uplineRows[0];
+          const uplineId = String(upline.id);
+          if (visitedIds.has(uplineId)) break;
+          visitedIds.add(uplineId);
+
+          const commission = Math.round((investedAmount * pct) / 100);
+          if (commission > 0) {
+            await conn.query(
+              `UPDATE users SET
+                balance = balance + ?,
+                total_earned = total_earned + ?,
+                referral_commission_earned = referral_commission_earned + ?
+               WHERE id = ?`,
+              [commission, commission, commission, uplineId]
+            );
+            await conn.query(
+              `INSERT INTO transactions (id, user_id, type, title, amount, meta, created_at)
+               VALUES (?, ?, 'referral_commission', ?, ?, ?, ?)`,
+              [
+                generateUuid(),
+                uplineId,
+                `Level ${level} Commission (${String(targetUser.name)})`,
+                commission,
+                `${pct}% of Rs. ${investedAmount.toLocaleString()} plan activation`,
+                nowDt,
+              ]
+            );
+          }
+          currentRef = upline.referred_by_code ? String(upline.referred_by_code).trim() : null;
+        }
+      }
+
+      return {
+        userPlan: {
+          id: userPlanId,
+          userId,
+          planId,
+          planName: String(plan.name),
+          investedAmount,
+          dailyProfit,
+          neverExpire: isLifetime,
+          firstIncomeMode,
+          activatedAt: nowDate.toISOString(),
+          nextPayoutAt: nextPayoutDate.toISOString(),
+          lastPayoutAt: isInstant ? nowDate.toISOString() : undefined,
+          expiresAt: expiresDate ? expiresDate.toISOString() : null,
+          totalCyclesPaid: isInstant ? 1 : 0,
+          status: 'active' as const,
+          activatedByAdmin: true,
+          isLeaderPlan: isLeader,
+          teamLeaderTarget: teamLeaderTarget ?? undefined,
+          targetDeadline: targetDeadlineDate ? targetDeadlineDate.toISOString() : undefined,
+          targetAchieved: false,
+        },
+      };
+    });
+
+    res.status(201).json({ ok: true, ...result });
+  } catch (err) {
+    const code = (err as Error & { statusCode?: number }).statusCode || 500;
+    res.status(code).json({
+      error: err instanceof Error ? err.message : 'Failed to activate plan.',
+    });
+  }
+}
+
+export async function deleteAdminUserPlan(req: AuthenticatedRequest, res: Response): Promise<void> {
+  const id = String(req.params.id || '').trim();
+  if (!id) {
+    res.status(400).json({ error: 'User plan ID is required.' });
+    return;
+  }
+  try {
+    await ensureSchema();
+    await getDbPool().query('DELETE FROM user_plans WHERE id = ?', [id]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to delete user plan.',
+    });
   }
 }
 

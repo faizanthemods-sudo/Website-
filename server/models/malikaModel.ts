@@ -639,10 +639,22 @@ async function upsertUserAndProfile(conn: PoolConnection, u: Record<string, unkn
   );
 }
 
+export interface StateMutationHints {
+  changedUserIds?: string[];
+  deletedIds?: {
+    plans?: string[];
+    paymentMethods?: string[];
+    promoCodes?: string[];
+    proofs?: string[];
+    userPlans?: string[];
+  };
+}
+
 export async function persistStateMutation(
   authUser: AppUserDto,
   dbPayload: Record<string, unknown>,
-  prevDbPayload?: Record<string, unknown> | null
+  prevDbPayload?: Record<string, unknown> | null,
+  hints?: StateMutationHints | null
 ): Promise<void> {
   await withTransaction(async (conn) => {
     const users = Array.isArray(dbPayload.users) ? (dbPayload.users as Record<string, unknown>[]) : [];
@@ -719,8 +731,33 @@ export async function persistStateMutation(
         );
       }
 
-      for (const u of users) {
-        await upsertUserAndProfile(conn, u, true);
+      // Only upsert users that actually changed when change hints or prevDb are available,
+      // preventing stale admin snapshots from overwriting concurrent user balance/profile updates.
+      const prevUsersArr = Array.isArray(prevDbPayload?.users)
+        ? (prevDbPayload!.users as Record<string, unknown>[])
+        : null;
+      const changedUserIdSet = Array.isArray(hints?.changedUserIds)
+        ? new Set(hints!.changedUserIds.map(String))
+        : null;
+
+      if (changedUserIdSet !== null) {
+        for (const u of users) {
+          if (changedUserIdSet.has(String(u.id))) {
+            await upsertUserAndProfile(conn, u, true);
+          }
+        }
+      } else if (prevUsersArr !== null) {
+        const prevUsersById = new Map(prevUsersArr.map((pu) => [String(pu.id), pu]));
+        for (const u of users) {
+          const prevU = prevUsersById.get(String(u.id));
+          if (!prevU || JSON.stringify(prevU) !== JSON.stringify(u)) {
+            await upsertUserAndProfile(conn, u, true);
+          }
+        }
+      } else {
+        for (const u of users) {
+          await upsertUserAndProfile(conn, u, true);
+        }
       }
 
       for (const p of plans) {
@@ -748,14 +785,20 @@ export async function persistStateMutation(
         );
       }
 
+      const deletedPlanIds = new Set<string>(
+        Array.isArray(hints?.deletedIds?.plans) ? hints!.deletedIds!.plans.map(String) : []
+      );
       const prevPlans = Array.isArray(prevDbPayload?.plans)
         ? (prevDbPayload!.plans as { id: string }[])
         : [];
       const currentPlanIds = new Set(plans.map((p) => String(p.id)));
       for (const oldP of prevPlans) {
         if (!currentPlanIds.has(String(oldP.id))) {
-          await conn.query('DELETE FROM investment_plans WHERE id = ?', [String(oldP.id)]);
+          deletedPlanIds.add(String(oldP.id));
         }
+      }
+      for (const delId of deletedPlanIds) {
+        await conn.query('DELETE FROM investment_plans WHERE id = ?', [delId]);
       }
 
       for (const m of paymentMethods) {
@@ -778,14 +821,22 @@ export async function persistStateMutation(
         );
       }
 
+      const deletedMethodIds = new Set<string>(
+        Array.isArray(hints?.deletedIds?.paymentMethods)
+          ? hints!.deletedIds!.paymentMethods.map(String)
+          : []
+      );
       const prevMethods = Array.isArray(prevDbPayload?.paymentMethods)
         ? (prevDbPayload!.paymentMethods as { id: string }[])
         : [];
       const currentMethodIds = new Set(paymentMethods.map((m) => String(m.id)));
       for (const oldM of prevMethods) {
         if (!currentMethodIds.has(String(oldM.id))) {
-          await conn.query('DELETE FROM payment_methods WHERE id = ?', [String(oldM.id)]);
+          deletedMethodIds.add(String(oldM.id));
         }
+      }
+      for (const delId of deletedMethodIds) {
+        await conn.query('DELETE FROM payment_methods WHERE id = ?', [delId]);
       }
 
       for (const pc of promoCodes) {
@@ -807,14 +858,20 @@ export async function persistStateMutation(
         );
       }
 
+      const deletedPromoIds = new Set<string>(
+        Array.isArray(hints?.deletedIds?.promoCodes) ? hints!.deletedIds!.promoCodes.map(String) : []
+      );
       const prevPromos = Array.isArray(prevDbPayload?.promoCodes)
         ? (prevDbPayload!.promoCodes as { id: string }[])
         : [];
       const currentPromoIds = new Set(promoCodes.map((pc) => String(pc.id)));
       for (const oldPc of prevPromos) {
         if (!currentPromoIds.has(String(oldPc.id))) {
-          await conn.query('DELETE FROM promo_codes WHERE id = ?', [String(oldPc.id)]);
+          deletedPromoIds.add(String(oldPc.id));
         }
+      }
+      for (const delId of deletedPromoIds) {
+        await conn.query('DELETE FROM promo_codes WHERE id = ?', [delId]);
       }
 
       for (const up of userPlans) {
@@ -851,6 +908,22 @@ export async function persistStateMutation(
             up.targetAchieved ? 1 : 0,
           ]
         );
+      }
+
+      const deletedUserPlanIds = new Set<string>(
+        Array.isArray(hints?.deletedIds?.userPlans) ? hints!.deletedIds!.userPlans.map(String) : []
+      );
+      const prevUserPlans = Array.isArray(prevDbPayload?.userPlans)
+        ? (prevDbPayload!.userPlans as { id: string }[])
+        : [];
+      const currentUserPlanIds = new Set(userPlans.map((up) => String(up.id)));
+      for (const oldUp of prevUserPlans) {
+        if (!currentUserPlanIds.has(String(oldUp.id))) {
+          deletedUserPlanIds.add(String(oldUp.id));
+        }
+      }
+      for (const delId of deletedUserPlanIds) {
+        await conn.query('DELETE FROM user_plans WHERE id = ?', [delId]);
       }
 
       for (const d of deposits) {
@@ -919,7 +992,9 @@ export async function persistStateMutation(
             id, user_id, user_name, screenshot_url, comment, reward_amount, status, created_at, reviewed_at
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON DUPLICATE KEY UPDATE
-            reward_amount = VALUES(reward_amount), status = VALUES(status), reviewed_at = VALUES(reviewed_at)`,
+            reward_amount = IF(withdrawal_proofs.status = 'pending', VALUES(reward_amount), withdrawal_proofs.reward_amount),
+            status = IF(withdrawal_proofs.status = 'pending', VALUES(status), withdrawal_proofs.status),
+            reviewed_at = COALESCE(withdrawal_proofs.reviewed_at, VALUES(reviewed_at))`,
           [
             String(p.id),
             String(p.userId),
@@ -934,14 +1009,20 @@ export async function persistStateMutation(
         );
       }
 
+      const deletedProofIds = new Set<string>(
+        Array.isArray(hints?.deletedIds?.proofs) ? hints!.deletedIds!.proofs.map(String) : []
+      );
       const prevProofs = Array.isArray(prevDbPayload?.proofs)
         ? (prevDbPayload!.proofs as { id: string }[])
         : [];
       const currentProofIds = new Set(proofs.map((p) => String(p.id)));
       for (const oldPrf of prevProofs) {
         if (!currentProofIds.has(String(oldPrf.id))) {
-          await conn.query('DELETE FROM withdrawal_proofs WHERE id = ?', [String(oldPrf.id)]);
+          deletedProofIds.add(String(oldPrf.id));
         }
+      }
+      for (const delId of deletedProofIds) {
+        await conn.query('DELETE FROM withdrawal_proofs WHERE id = ?', [delId]);
       }
 
       for (const t of whatsappTasks) {
@@ -949,7 +1030,9 @@ export async function persistStateMutation(
           `INSERT INTO whatsapp_tasks (
             id, user_id, user_name, user_phone, screenshot_url, reward_amount, status, created_at, reviewed_at
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-          ON DUPLICATE KEY UPDATE status = VALUES(status), reviewed_at = VALUES(reviewed_at)`,
+          ON DUPLICATE KEY UPDATE
+            status = IF(whatsapp_tasks.status = 'pending', VALUES(status), whatsapp_tasks.status),
+            reviewed_at = COALESCE(whatsapp_tasks.reviewed_at, VALUES(reviewed_at))`,
           [
             String(t.id),
             String(t.userId),

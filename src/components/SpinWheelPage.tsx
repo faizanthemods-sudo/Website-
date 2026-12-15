@@ -19,7 +19,7 @@ interface SpinWheelPageProps {
   db: AppDatabase;
   currentUser: User;
   screenPrefs: ScreenPreferences;
-  onUpdateDb: (next: AppDatabase) => void;
+  onUpdateDb: (next: AppDatabase, options?: { skipRemote?: boolean }) => void;
   onNavigate: (tab: AppTab) => void;
   onBack: () => void;
 }
@@ -206,7 +206,7 @@ export const SpinWheelPage: React.FC<SpinWheelPageProps> = ({
             newBalance: nextBalance,
           });
           void hydrateDatabaseFromServer().then((freshDb) => {
-            if (freshDb) onUpdateDb(freshDb);
+            if (freshDb) onUpdateDb(freshDb, { skipRemote: true });
           });
         }
       };

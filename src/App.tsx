@@ -22,6 +22,8 @@ import { WithdrawPage } from './components/WithdrawPage';
 import {
   fetchCurrentSessionUser,
   fetchPublicBootstrap,
+  getLastRemoteMutationAt,
+  hasPendingRemoteSync,
   logoutFromServer,
   onAccountBlocked,
 } from './lib/api';
@@ -153,6 +155,8 @@ export default function App() {
   const [blockedAccountMessage, setBlockedAccountMessage] = useState('');
   const lastLocalMutationRef = useRef<number>(0);
   const nextScrollSmoothRef = useRef<boolean>(false);
+  const dbRef = useRef<AppDatabase>(db);
+  dbRef.current = db;
 
   const handleNavigate = useCallback(
     (tab: AppTab, subpage: MoreSubpage = 'hub') => {
@@ -195,12 +199,16 @@ export default function App() {
     [activeTab, moreSubpage]
   );
 
-  const updateDb = useCallback((next: AppDatabase) => {
+  const updateDb = useCallback((next: AppDatabase, options?: { skipRemote?: boolean }) => {
     lastLocalMutationRef.current = Date.now();
-    setDb((prev) => {
-      saveDatabase(next, prev);
-      return next;
-    });
+    const prev = dbRef.current;
+    dbRef.current = next;
+    setDb(next);
+    if (options?.skipRemote) {
+      syncSelectiveCaches(next);
+    } else {
+      void saveDatabase(next, prev);
+    }
   }, []);
 
   const handleUpdateScreenPrefs = useCallback((next: ScreenPreferences) => {
@@ -308,13 +316,24 @@ export default function App() {
         return;
       }
 
-      if (Date.now() - lastLocalMutationRef.current < 3500) {
+      const latestMutationAt = Math.max(lastLocalMutationRef.current, getLastRemoteMutationAt());
+      if (Date.now() - latestMutationAt < 5000 || hasPendingRemoteSync()) {
         return;
       }
+      const syncStartedAt = Date.now();
       const remote = await hydrateDatabaseFromServer();
       if (!active || !remote) return;
+      const postFetchMutationAt = Math.max(lastLocalMutationRef.current, getLastRemoteMutationAt());
+      if (
+        postFetchMutationAt >= syncStartedAt ||
+        Date.now() - postFetchMutationAt < 5000 ||
+        hasPendingRemoteSync()
+      ) {
+        return;
+      }
       const { db: withIncomes } = processDuePlanIncomes(remote);
       const { db: cleaned } = purgeExpiredRelayMessages(withIncomes);
+      dbRef.current = cleaned;
       setDb(cleaned);
       syncSelectiveCaches(cleaned, curSession.authUserId);
     };
@@ -343,17 +362,16 @@ export default function App() {
   // Periodic background processor for 24-hour plan cycles, leader target verification & expired message cleanup
   useEffect(() => {
     const interval = window.setInterval(() => {
-      setDb((prev) => {
-        const incomeRes = processDuePlanIncomes(prev);
-        const targetRes = processTeamLeaderTargets(incomeRes.db);
-        const purgeRes = purgeExpiredRelayMessages(targetRes.db);
-        if (incomeRes.updated || targetRes.updated || purgeRes.purged) {
-          lastLocalMutationRef.current = Date.now();
-          saveDatabase(purgeRes.db, prev);
-          return purgeRes.db;
-        }
-        return prev;
-      });
+      const prev = dbRef.current;
+      const incomeRes = processDuePlanIncomes(prev);
+      const targetRes = processTeamLeaderTargets(incomeRes.db);
+      const purgeRes = purgeExpiredRelayMessages(targetRes.db);
+      if (incomeRes.updated || targetRes.updated || purgeRes.purged) {
+        lastLocalMutationRef.current = Date.now();
+        dbRef.current = purgeRes.db;
+        setDb(purgeRes.db);
+        void saveDatabase(purgeRes.db, prev);
+      }
     }, 15000);
     return () => window.clearInterval(interval);
   }, []);
@@ -449,15 +467,18 @@ export default function App() {
 
   const handleAuthComplete = (user: User, freshDb: AppDatabase) => {
     lastLocalMutationRef.current = Date.now();
-    const { db: withIncomes } = processDuePlanIncomes(freshDb);
-    const { db: cleaned } = purgeExpiredRelayMessages(withIncomes);
+    const { db: withIncomes, updated: incomesUpdated } = processDuePlanIncomes(freshDb);
+    const { db: cleaned, purged: relayUpdated } = purgeExpiredRelayMessages(withIncomes);
 
     const nextSession: SessionState = { authUserId: user.id, impersonatedUserId: null };
     setSession(nextSession);
     saveSession(nextSession);
+    dbRef.current = cleaned;
     setDb(cleaned);
     setIsRemoteHydrated(true);
-    saveDatabase(cleaned);
+    if (incomesUpdated || relayUpdated) {
+      void saveDatabase(cleaned, freshDb);
+    }
     syncSelectiveCaches(cleaned, user.id);
     // Both normal users and admins land on the main website Home dashboard; Admin accesses Admin Panel from More -> Admin Access
     nextScrollSmoothRef.current = false;

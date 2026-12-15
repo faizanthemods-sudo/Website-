@@ -429,9 +429,9 @@ export function loadDatabase(): AppDatabase {
   return base;
 }
 
-export function saveDatabase(db: AppDatabase, prevDb?: AppDatabase | null): void {
+export function saveDatabase(db: AppDatabase, prevDb?: AppDatabase | null): Promise<boolean> {
   syncSelectiveCaches(db);
-  void pushRemoteState(db, prevDb);
+  return pushRemoteState(db, prevDb);
 }
 
 export async function hydrateDatabaseFromServer(): Promise<AppDatabase | null> {

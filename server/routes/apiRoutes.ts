@@ -11,9 +11,12 @@ import {
   resolveReferral,
 } from '../controllers/authController';
 import {
+  activateAdminUserPlan,
+  adjustAdminUserBalance,
   createDeposit,
   createPlan,
   createPromo,
+  deleteAdminUserPlan,
   deletePaymentMethod,
   deletePlan,
   deletePromo,
@@ -132,8 +135,11 @@ router.get('/admin/spins', requireAuth, requireAdmin, getAdminSpinSummary);
 // Admin User Management & Settings
 router.get('/admin/users', requireAuth, requireAdmin, listAdminUsers);
 router.patch('/admin/users/:id', requireAuth, requireAdmin, updateAdminUser);
+router.post('/admin/users/:id/balance', requireAuth, requireAdmin, adjustAdminUserBalance);
 router.patch('/admin/users/:id/role', requireAuth, requireAdmin, changeUserRole);
 router.patch('/admin/users/:id/moderation', requireAuth, requireAdmin, moderateAdminUser);
+router.post('/admin/user-plans', requireAuth, requireAdmin, activateAdminUserPlan);
+router.delete('/admin/user-plans/:id', requireAuth, requireAdmin, deleteAdminUserPlan);
 router.post('/admin/restore-double-plan-users', requireAuth, requireAdmin, restoreDoublePlanUsers);
 router.get('/admin/settings', requireAuth, requireAdmin, getAdminSettings);
 router.put('/admin/settings', requireAuth, requireAdmin, updateAdminSettings);

@@ -5,8 +5,6 @@ import { AI_ICONS } from '../lib/assets';
 import { getCachedAssetSrc } from '../lib/assetCache';
 import { sanitizeUrl, uploadImageToImgBB } from '../lib/imgbb';
 import {
-  activateAdminDirectPlan,
-  activateUserPlan,
   consumeRelayMessagesForAdmin,
   generateId,
   getAdminNotifiedMessageIds,
@@ -22,7 +20,13 @@ import {
   saveAdminChatArchive,
 } from '../lib/store';
 import {
+  activateAdminUserPlanApi,
+  adjustAdminUserBalanceApi,
+  createPlanApi,
   createPromoApi,
+  deleteAdminUserPlanApi,
+  deletePaymentMethodApi,
+  deletePlanApi,
   deletePromoApi,
   deleteProofFromApi,
   fetchAdminSpinSummaryApi,
@@ -41,6 +45,8 @@ import {
   togglePromoApi,
   updateAdminSettingsApi,
   updateAdminUserApi,
+  updatePlanApi,
+  upsertPaymentMethodApi,
 } from '../lib/api';
 import { playAdminReceiveSound } from '../lib/sound';
 import type {
@@ -68,7 +74,7 @@ import { showToast } from './ToastPortal';
 interface AdminPanelProps {
   db: AppDatabase;
   adminUser: User;
-  onUpdateDb: (next: AppDatabase) => void;
+  onUpdateDb: (next: AppDatabase, options?: { skipRemote?: boolean }) => void;
   onImpersonateUser: (userId: string) => void;
   onExitAdmin: () => void;
 }
@@ -175,8 +181,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       (normalizePhone(u.phone) === normalizePhone(apPhoneInput) || u.phone.includes(apPhoneInput.trim()))
   );
 
-  const handleActivateAdminPlan = (e: React.FormEvent) => {
+  const [activatingPlan, setActivatingPlan] = useState(false);
+
+  const handleActivateAdminPlan = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (activatingPlan) return;
     if (!lookupUserForActivePlan) {
       showToast({ type: 'error', title: 'User Not Found', message: 'Please enter a valid registered user phone number.' });
       return;
@@ -187,20 +196,35 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       return;
     }
 
-    const nextDb = activateAdminDirectPlan(db, {
-      userId: lookupUserForActivePlan.id,
-      plan,
-      planType: apPlanType,
-      level1Target: apPlanType === 'leader' ? Number(apLevel1Target) || 5000 : undefined,
-    });
+    setActivatingPlan(true);
+    try {
+      const targetLevel1 = apPlanType === 'leader' ? Number(apLevel1Target) || 5000 : undefined;
+      const res = await activateAdminUserPlanApi({
+        userId: lookupUserForActivePlan.id,
+        planId: plan.id,
+        mode: 'direct',
+        planType: apPlanType,
+        level1Target: targetLevel1,
+      });
+      if (!res.ok) {
+        showToast({ type: 'error', title: 'Activation Failed', message: res.error || 'Failed to activate plan in MySQL.' });
+        return;
+      }
 
-    onUpdateDb(nextDb);
-    flashNotice(
-      apPlanType === 'user'
-        ? `Activated ${plan.name} for ${lookupUserForActivePlan.name} (No upline commission).`
-        : `Activated ${plan.name} (Leader Plan) for ${lookupUserForActivePlan.name}. 24h Target: Rs. ${Number(apLevel1Target || 5000).toLocaleString()}.`
-    );
-    setApPhoneInput('');
+      flashNotice(
+        apPlanType === 'user'
+          ? `Activated ${plan.name} for ${lookupUserForActivePlan.name} (No upline commission).`
+          : `Activated ${plan.name} (Leader Plan) for ${lookupUserForActivePlan.name}. 24h Target: Rs. ${Number(targetLevel1 || 5000).toLocaleString()}.`
+      );
+      setApPhoneInput('');
+
+      const fresh = await pullRemoteState(db.settings);
+      if (fresh) {
+        onUpdateDb(fresh, { skipRemote: true });
+      }
+    } finally {
+      setActivatingPlan(false);
+    }
   };
 
   // Admin Live Chat state (starts on All Chats inbox list)
@@ -213,8 +237,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [chatInput, setChatInput] = useState('');
   const [uploadingChatImg, setUploadingChatImg] = useState(false);
   const [moderatingUserId, setModeratingUserId] = useState<string | null>(null);
+  const [savingBalanceAdjust, setSavingBalanceAdjust] = useState(false);
+  const [savingEditUser, setSavingEditUser] = useState(false);
   const [reviewingTaskId, setReviewingTaskId] = useState<string | null>(null);
+  const [reviewingTaskAction, setReviewingTaskAction] = useState<'approve' | 'reject' | null>(null);
+  const [justCompletedTaskId, setJustCompletedTaskId] = useState<string | null>(null);
+  const [justCompletedTaskAction, setJustCompletedTaskAction] = useState<'approved' | 'rejected' | null>(null);
   const [reviewingProofId, setReviewingProofId] = useState<string | null>(null);
+  const [reviewingProofAction, setReviewingProofAction] = useState<'approve' | 'reject' | null>(null);
+  const [justCompletedProofId, setJustCompletedProofId] = useState<string | null>(null);
+  const [justCompletedProofAction, setJustCompletedProofAction] = useState<'approved' | 'rejected' | null>(null);
   const [reviewingDepositId, setReviewingDepositId] = useState<string | null>(null);
   const [reviewingDepositAction, setReviewingDepositAction] = useState<'approve' | 'reject' | null>(null);
   const [justCompletedDepositId, setJustCompletedDepositId] = useState<string | null>(null);
@@ -613,7 +645,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         transactions: nextTx,
       };
 
-      onUpdateDb(optimisticDb);
+      onUpdateDb(optimisticDb, { skipRemote: true });
 
       setReviewingDepositId(null);
       setReviewingDepositAction(null);
@@ -622,7 +654,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
       const fresh = await pullRemoteState(db.settings);
       if (fresh) {
-        onUpdateDb(fresh);
+        onUpdateDb(fresh, { skipRemote: true });
       }
     } catch (err) {
       setReviewingDepositId(null);
@@ -707,7 +739,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         users: nextUsers,
       };
 
-      onUpdateDb(optimisticDb);
+      onUpdateDb(optimisticDb, { skipRemote: true });
 
       setReviewingWithdrawalId(null);
       setReviewingWithdrawalAction(null);
@@ -716,7 +748,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
       const fresh = await pullRemoteState(db.settings);
       if (fresh) {
-        onUpdateDb(fresh);
+        onUpdateDb(fresh, { skipRemote: true });
       }
     } catch (err) {
       setReviewingWithdrawalId(null);
@@ -732,10 +764,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   const handleReviewWhatsappTask = async (taskId: string, approve: boolean) => {
+    if (reviewingTaskId) return;
     const task = db.whatsappTasks.find((t) => t.id === taskId);
-    if (!task || task.status !== 'pending' || reviewingTaskId) return;
+    if (!task || task.status !== 'pending') return;
 
     setReviewingTaskId(taskId);
+    setReviewingTaskAction(approve ? 'approve' : 'reject');
     try {
       const res = await reviewWhatsappTaskApi(taskId, approve);
       if (!res.ok) {
@@ -744,21 +778,37 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           title: 'Review Failed',
           message: res.error || 'Could not update WhatsApp task in database.',
         });
+        setReviewingTaskId(null);
+        setReviewingTaskAction(null);
         return;
       }
 
-      const reward = Number(res.rewardAmount ?? task.rewardAmount);
-      const nextStatus = approve ? ('approved' as const) : ('rejected' as const);
+      const finalStatus = approve ? ('approved' as const) : ('rejected' as const);
+      const reward = res.credited === false ? 0 : Number(res.rewardAmount ?? task.rewardAmount);
 
-      const nextTasks = db.whatsappTasks.map((t) =>
-        t.id === taskId
-          ? {
-              ...t,
-              status: nextStatus,
-              reviewedAt: new Date().toISOString(),
-            }
-          : t
+      setJustCompletedTaskId(taskId);
+      setJustCompletedTaskAction(finalStatus);
+
+      flashNotice(
+        approve
+          ? reward > 0
+            ? `Approved WhatsApp task & credited Rs. ${reward} to ${task.userName}. Moved to Approved tab.`
+            : `Approved WhatsApp task for ${task.userName} (one-time reward already claimed). Moved to Approved tab.`
+          : `Rejected WhatsApp screenshot for ${task.userName}. Moved to Rejected tab.`
       );
+
+      await new Promise((resolve) => setTimeout(resolve, 450));
+
+      const nowIso = new Date().toISOString();
+      const nextTasks = db.whatsappTasks.map((t) => {
+        if (t.id === taskId) {
+          return { ...t, status: finalStatus, reviewedAt: nowIso };
+        }
+        if (approve && t.userId === task.userId && t.status === 'pending') {
+          return { ...t, status: 'rejected' as const, reviewedAt: nowIso };
+        }
+        return t;
+      });
 
       const nextUsers = db.users.map((u) => {
         if (u.id !== task.userId) return u;
@@ -777,46 +827,65 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         };
       });
 
-      const nextTransactions = approve
-        ? [
-            {
-              id: generateId(),
-              userId: task.userId,
-              type: 'whatsapp_reward' as const,
-              title: 'WhatsApp Channel Follow Reward',
-              amount: reward,
-              meta: 'One-time verified task bonus',
-              createdAt: new Date().toISOString(),
-            },
-            ...db.transactions,
-          ]
-        : db.transactions;
+      const nextTransactions =
+        approve && reward > 0
+          ? [
+              {
+                id: generateId(),
+                userId: task.userId,
+                type: 'whatsapp_reward' as const,
+                title: 'WhatsApp Channel Follow Reward',
+                amount: reward,
+                meta: 'One-time verified task bonus',
+                createdAt: nowIso,
+              },
+              ...db.transactions,
+            ]
+          : db.transactions;
 
-      onUpdateDb({
-        ...db,
-        whatsappTasks: nextTasks,
-        users: nextUsers,
-        transactions: nextTransactions,
-      });
-      flashNotice(
-        approve
-          ? `Approved WhatsApp task & credited Rs. ${reward} to ${task.userName}.`
-          : `Rejected WhatsApp screenshot for ${task.userName}.`
+      onUpdateDb(
+        {
+          ...db,
+          whatsappTasks: nextTasks,
+          users: nextUsers,
+          transactions: nextTransactions,
+        },
+        { skipRemote: true }
       );
-    } finally {
+
       setReviewingTaskId(null);
+      setReviewingTaskAction(null);
+      setJustCompletedTaskId(null);
+      setJustCompletedTaskAction(null);
+
+      const fresh = await pullRemoteState(db.settings);
+      if (fresh) {
+        onUpdateDb(fresh, { skipRemote: true });
+      }
+    } catch (err) {
+      setReviewingTaskId(null);
+      setReviewingTaskAction(null);
+      setJustCompletedTaskId(null);
+      setJustCompletedTaskAction(null);
+      showToast({
+        type: 'error',
+        title: 'Review Error',
+        message: err instanceof Error ? err.message : 'Network error reviewing WhatsApp task.',
+      });
     }
   };
 
   const handleReviewProof = async (proofId: string, approve: boolean) => {
+    if (reviewingProofId) return;
     const prf = db.proofs.find((p) => p.id === proofId);
-    if (!prf || prf.status !== 'pending' || reviewingProofId) return;
+    if (!prf || prf.status !== 'pending') return;
 
     const chosenReward =
       proofRewards[proofId] ?? Math.floor(Math.random() * 10) + 1;
     const clampedReward = Math.min(10, Math.max(1, chosenReward));
 
     setReviewingProofId(proofId);
+    setReviewingProofAction(approve ? 'approve' : 'reject');
     try {
       const res = await reviewProofApi(proofId, approve, clampedReward);
       if (!res.ok) {
@@ -825,18 +894,33 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           title: 'Review Failed',
           message: res.error || 'Could not update withdrawal proof in database.',
         });
+        setReviewingProofId(null);
+        setReviewingProofAction(null);
         return;
       }
 
+      const finalStatus = approve ? ('approved' as const) : ('rejected' as const);
       const finalReward = approve ? Number(res.rewardAmount ?? clampedReward) : 0;
 
+      setJustCompletedProofId(proofId);
+      setJustCompletedProofAction(finalStatus);
+
+      flashNotice(
+        approve
+          ? `Proof accepted & Rs. ${finalReward} reward credited to ${prf.userName}. Moved to Approved tab.`
+          : `Proof rejected for ${prf.userName}. Moved to Rejected tab.`
+      );
+
+      await new Promise((resolve) => setTimeout(resolve, 450));
+
+      const nowIso = new Date().toISOString();
       const nextProofs = db.proofs.map((p) =>
         p.id === proofId
           ? {
               ...p,
-              status: approve ? ('approved' as const) : ('rejected' as const),
+              status: finalStatus,
               rewardAmount: finalReward,
-              reviewedAt: new Date().toISOString(),
+              reviewedAt: nowIso,
             }
           : p
       );
@@ -863,25 +947,41 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               title: 'Withdrawal Proof Share Reward',
               amount: finalReward,
               meta: 'Published on Proofs Showcase',
-              createdAt: new Date().toISOString(),
+              createdAt: nowIso,
             },
             ...db.transactions,
           ]
         : db.transactions;
 
-      onUpdateDb({
-        ...db,
-        proofs: nextProofs,
-        users: nextUsers,
-        transactions: nextTransactions,
-      });
-      flashNotice(
-        approve
-          ? `Proof accepted & Rs. ${finalReward} reward credited to ${prf.userName}.`
-          : `Proof rejected for ${prf.userName}.`
+      onUpdateDb(
+        {
+          ...db,
+          proofs: nextProofs,
+          users: nextUsers,
+          transactions: nextTransactions,
+        },
+        { skipRemote: true }
       );
-    } finally {
+
       setReviewingProofId(null);
+      setReviewingProofAction(null);
+      setJustCompletedProofId(null);
+      setJustCompletedProofAction(null);
+
+      const fresh = await pullRemoteState(db.settings);
+      if (fresh) {
+        onUpdateDb(fresh, { skipRemote: true });
+      }
+    } catch (err) {
+      setReviewingProofId(null);
+      setReviewingProofAction(null);
+      setJustCompletedProofId(null);
+      setJustCompletedProofAction(null);
+      showToast({
+        type: 'error',
+        title: 'Review Error',
+        message: err instanceof Error ? err.message : 'Network error reviewing proof.',
+      });
     }
   };
 
@@ -906,7 +1006,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
       const fresh = await pullRemoteState(db.settings);
       if (fresh) {
-        onUpdateDb(fresh);
+        onUpdateDb(fresh, { skipRemote: true });
       }
     } finally {
       setRestoringUsers(false);
@@ -929,10 +1029,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       return;
     }
 
-    onUpdateDb({
-      ...db,
-      proofs: db.proofs.filter((p) => p.id !== proofId),
-    });
+    onUpdateDb(
+      {
+        ...db,
+        proofs: db.proofs.filter((p) => p.id !== proofId),
+      },
+      { skipRemote: true }
+    );
     setDeletingProofId(null);
     flashNotice(`Deleted withdrawal proof by ${prf.userName} from database & showcase.`);
   };
@@ -959,7 +1062,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setPlanDesc(plan.description);
   };
 
-  const handleSavePlan = (e: React.FormEvent) => {
+  const handleSavePlan = async (e: React.FormEvent) => {
     e.preventDefault();
     const price = Number(planPrice);
     const dailyProfit = Number(planDaily);
@@ -967,21 +1070,24 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     if (!planName.trim() || price <= 0 || dailyProfit <= 0) return;
 
     if (editingPlanId) {
+      const updates: Partial<InvestmentPlan> = {
+        name: planName.trim(),
+        price,
+        dailyProfit,
+        durationDays: planNeverExpire ? 3650 : Math.max(1, durationDays),
+        neverExpire: planNeverExpire,
+        firstIncomeMode: planFirstIncome,
+        description: planDesc.trim() || db.plans.find((p) => p.id === editingPlanId)?.description || '',
+      };
+      const res = await updatePlanApi(editingPlanId, updates);
+      if (!res.ok) {
+        showToast({ type: 'error', title: 'Update Failed', message: res.error || 'Could not update plan in MySQL.' });
+        return;
+      }
       const nextPlans = db.plans.map((p) =>
-        p.id === editingPlanId
-          ? {
-              ...p,
-              name: planName.trim(),
-              price,
-              dailyProfit,
-              durationDays: planNeverExpire ? 3650 : Math.max(1, durationDays),
-              neverExpire: planNeverExpire,
-              firstIncomeMode: planFirstIncome,
-              description: planDesc.trim() || p.description,
-            }
-          : p
+        p.id === editingPlanId ? { ...p, ...updates } : p
       );
-      onUpdateDb({ ...db, plans: nextPlans });
+      onUpdateDb({ ...db, plans: nextPlans }, { skipRemote: true });
       flashNotice(`Updated plan "${planName.trim()}".`);
       resetPlanForm();
       return;
@@ -1001,8 +1107,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       createdAt: new Date().toISOString(),
     };
 
-    onUpdateDb({ ...db, plans: [newPlan, ...db.plans] });
-    flashNotice(`Created plan "${newPlan.name}".`);
+    const res = await createPlanApi(newPlan);
+    if (!res.ok) {
+      showToast({ type: 'error', title: 'Create Failed', message: res.error || 'Could not create plan in MySQL.' });
+      return;
+    }
+    const createdPlan = res.id ? { ...newPlan, id: res.id } : newPlan;
+    onUpdateDb({ ...db, plans: [createdPlan, ...db.plans] }, { skipRemote: true });
+    flashNotice(`Created plan "${createdPlan.name}".`);
     resetPlanForm();
   };
 
@@ -1042,30 +1154,43 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       createdAt: new Date().toISOString(),
     };
 
-    onUpdateDb({ ...db, promoCodes: [created, ...promoCodes] });
+    onUpdateDb({ ...db, promoCodes: [created, ...promoCodes] }, { skipRemote: true });
     setPromoCodeInput('');
     flashNotice(`Created promo code ${cleanCode} (+Rs. ${reward.toLocaleString()}, max ${maxUses} uses).`);
   };
 
-  const handleDirectActivatePlan = (e: React.FormEvent) => {
+  const handleDirectActivatePlan = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (activatingPlan) return;
     const targetUser = db.users.find((u) => u.id === directUserId);
     const targetPlan = db.plans.find((p) => p.id === directPlanId);
     if (!targetUser || !targetPlan) return;
 
-    const nextDb = activateUserPlan(db, {
-      userId: targetUser.id,
-      plan: targetPlan,
-      neverExpireOverride: directNeverExpire,
-      activatedByAdmin: true,
-    });
+    setActivatingPlan(true);
+    try {
+      const res = await activateAdminUserPlanApi({
+        userId: targetUser.id,
+        planId: targetPlan.id,
+        mode: 'standard',
+        neverExpireOverride: directNeverExpire,
+      });
+      if (!res.ok) {
+        showToast({ type: 'error', title: 'Activation Failed', message: res.error || 'Could not activate user plan in MySQL.' });
+        return;
+      }
 
-    onUpdateDb(nextDb);
-    flashNotice(
-      `Activated ${targetPlan.name} (${
-        directNeverExpire ? 'Never Expire' : `${targetPlan.durationDays} Days`
-      }) for ${targetUser.name}.`
-    );
+      flashNotice(
+        `Activated ${targetPlan.name} (${
+          directNeverExpire ? 'Never Expire' : `${targetPlan.durationDays} Days`
+        }) for ${targetUser.name}.`
+      );
+      const fresh = await pullRemoteState(db.settings);
+      if (fresh) {
+        onUpdateDb(fresh, { skipRemote: true });
+      }
+    } finally {
+      setActivatingPlan(false);
+    }
   };
 
   const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1087,7 +1212,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  const handleAddMethod = (e: React.FormEvent) => {
+  const handleAddMethod = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!pmName.trim() || !pmNumber.trim()) return;
     const newMethod: PaymentMethod = {
@@ -1099,12 +1224,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       isAvailable: pmAvailable,
       createdAt: new Date().toISOString(),
     };
-    onUpdateDb({ ...db, paymentMethods: [newMethod, ...db.paymentMethods] });
+    const res = await upsertPaymentMethodApi(newMethod);
+    if (!res.ok) {
+      showToast({ type: 'error', title: 'Save Failed', message: res.error || 'Could not add payment method to MySQL.' });
+      return;
+    }
+    const saved = res.id ? { ...newMethod, id: res.id } : newMethod;
+    onUpdateDb({ ...db, paymentMethods: [saved, ...db.paymentMethods] }, { skipRemote: true });
     setPmName('');
     setPmNumber('');
     setPmHolder('');
     setPmLogo('');
-    flashNotice(`Added payment method "${newMethod.name}".`);
+    flashNotice(`Added payment method "${saved.name}".`);
   };
 
   const handleUpdateMethodLogo = async (
@@ -1113,15 +1244,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   ) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const targetMethod = db.paymentMethods.find((m) => m.id === methodId);
+    if (!targetMethod) return;
     setUploadingMethodId(methodId);
     try {
       const { url } = await uploadImageToImgBB(file, 'payment_logo');
-      onUpdateDb({
-        ...db,
-        paymentMethods: db.paymentMethods.map((item) =>
-          item.id === methodId ? { ...item, logoUrl: url } : item
-        ),
-      });
+      const updated = { ...targetMethod, logoUrl: url };
+      const res = await upsertPaymentMethodApi(updated);
+      if (!res.ok) {
+        showToast({ type: 'error', title: 'Save Failed', message: res.error || 'Could not update gateway logo in MySQL.' });
+        return;
+      }
+      onUpdateDb(
+        {
+          ...db,
+          paymentMethods: db.paymentMethods.map((item) =>
+            item.id === methodId ? updated : item
+          ),
+        },
+        { skipRemote: true }
+      );
       flashNotice('Updated gateway logo image.');
     } catch (err) {
       showToast({
@@ -1153,14 +1295,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         });
         return;
       }
-      onUpdateDb({
-        ...db,
-        settings: {
-          ...db.settings,
-          discountEnabled: nextEnabled,
-          discountPercent: pct,
+      onUpdateDb(
+        {
+          ...db,
+          settings: {
+            ...db.settings,
+            discountEnabled: nextEnabled,
+            discountPercent: pct,
+          },
         },
-      });
+        { skipRemote: true }
+      );
       flashNotice(
         nextEnabled
           ? `Festival Discount (${pct}% OFF) is now LIVE for all users!`
@@ -1187,10 +1332,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         });
         return;
       }
-      onUpdateDb({
-        ...db,
-        settings: { ...db.settings, discountPercent: pct },
-      });
+      onUpdateDb(
+        {
+          ...db,
+          settings: { ...db.settings, discountPercent: pct },
+        },
+        { skipRemote: true }
+      );
       flashNotice(`Updated plan discount to ${pct}% for all users.`);
     } finally {
       setSavingDiscount(false);
@@ -1213,10 +1361,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       }
       setSpinRewardInput(String(rewardAmount));
       setSettingsForm((prev) => ({ ...prev, spinRewardAmount: rewardAmount }));
-      onUpdateDb({
-        ...db,
-        settings: { ...db.settings, spinRewardAmount: rewardAmount },
-      });
+      onUpdateDb(
+        {
+          ...db,
+          settings: { ...db.settings, spinRewardAmount: rewardAmount },
+        },
+        { skipRemote: true }
+      );
       setSpinSummary((prev) => (prev ? { ...prev, spinRewardAmount: rewardAmount } : prev));
       flashNotice(`4D Lucky Spin winning prize set to Rs. ${rewardAmount.toLocaleString()}.`);
     } finally {
@@ -1246,10 +1397,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       return;
     }
 
-    onUpdateDb({
-      ...db,
-      settings: nextSettings,
-    });
+    onUpdateDb(
+      {
+        ...db,
+        settings: nextSettings,
+      },
+      { skipRemote: true }
+    );
     flashNotice('Platform settings saved across Malika Project.');
   };
 
@@ -1276,10 +1430,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     saveAdminChatArchive(nextMap);
     setAdminArchiveMap(nextMap);
 
-    onUpdateDb({
-      ...db,
-      chatRelayQueue: [...db.chatRelayQueue, msg],
-    });
+    onUpdateDb(
+      {
+        ...db,
+        chatRelayQueue: [...db.chatRelayQueue, msg],
+      },
+      { skipRemote: true }
+    );
     isAdminNearBottomRef.current = true;
     setShowAdminJumpBottom(false);
     void sendChatMessageDirectly(msg);
@@ -1326,12 +1483,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         });
         return;
       }
-      onUpdateDb({
-        ...db,
-        users: db.users.map((item) =>
-          item.id === target.id ? { ...item, [field]: nextValue } : item
-        ),
-      });
+      onUpdateDb(
+        {
+          ...db,
+          users: db.users.map((item) =>
+            item.id === target.id ? { ...item, [field]: nextValue } : item
+          ),
+        },
+        { skipRemote: true }
+      );
       const label =
         field === 'isAccountBlocked'
           ? nextValue
@@ -1533,11 +1693,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setUploadingPoster(true);
     try {
       const { url } = await uploadImageToImgBB(file, 'poster');
+      const res = await updateAdminSettingsApi({ planListPosterUrl: url });
+      if (!res.ok) {
+        showToast({ type: 'error', title: 'Save Failed', message: res.error || 'Could not save poster URL to database.' });
+        return;
+      }
       setPosterUrlInput(url);
-      onUpdateDb({
-        ...db,
-        settings: { ...db.settings, planListPosterUrl: url },
-      });
+      onUpdateDb(
+        {
+          ...db,
+          settings: { ...db.settings, planListPosterUrl: url },
+        },
+        { skipRemote: true }
+      );
       flashNotice('Updated official Plan List Poster image.');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Poster upload failed.';
@@ -2193,153 +2361,333 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       {/* 4. WHATSAPP REWARD SCREENSHOTS */}
       {section === 'whatsapp_tasks' && (
         <div className="space-y-6">
-          <section className="royal-glass-card rounded-3xl p-5 sm:p-6 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <h2 className="font-display font-bold text-lg text-[#FDE68A]">
               Free Reward WhatsApp Screenshots ({db.whatsappTasks.length})
             </h2>
-            {db.whatsappTasks.length === 0 ? (
-              <p className="text-xs text-purple-200/80 py-4">No WhatsApp screenshots submitted yet.</p>
-            ) : (
-              <div className="space-y-3">
-                {db.whatsappTasks.map((task) => (
-                  <div
-                    key={task.id}
-                    className="rounded-2xl border border-[#FDE68A]/35 bg-[#1B0738]/75 p-4 flex flex-col sm:flex-row gap-4 justify-between items-start sm:items-center"
+            <div className="flex items-center gap-1.5 bg-[#17052C] p-1.5 rounded-2xl border border-[#FDE68A]/30">
+              {(['pending', 'approved', 'rejected'] as const).map((tab) => {
+                const count = db.whatsappTasks.filter((t) => t.status === tab).length;
+                return (
+                  <button
+                    key={tab}
+                    type="button"
+                    onClick={() => setWhatsappTaskTab(tab)}
+                    className={`px-3.5 py-1.5 rounded-xl text-xs font-bold capitalize transition-all cursor-pointer ${
+                      whatsappTaskTab === tab
+                        ? 'royal-btn-gold text-[#1E0B36]'
+                        : 'text-purple-200 hover:text-white'
+                    }`}
                   >
-                    <div className="flex items-center gap-4">
-                      <ResilientImage
-                        src={sanitizeUrl(task.screenshotUrl)}
-                        alt="WhatsApp task screenshot"
-                        fallbackLabel="Receipt"
-                        onClick={() => setPreviewLightboxUrl(task.screenshotUrl || null)}
-                        className="w-20 h-20 rounded-xl object-cover border border-[#FDE68A]/40 cursor-pointer"
-                      />
-                      <div className="text-xs space-y-1">
-                        <p className="font-bold text-sm text-white">
-                          {task.userName} ({task.userPhone})
-                        </p>
-                        <p className="font-mono text-[#FDE68A] font-bold">
-                          Reward: Rs. {task.rewardAmount}
-                        </p>
-                        <p className="text-purple-200 uppercase font-semibold">{task.status}</p>
-                      </div>
-                    </div>
+                    {tab} ({count})
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
-                    {task.status === 'pending' && (
-                      <div className="flex gap-2">
-                        <button
-                          type="button"
-                          disabled={reviewingTaskId === task.id}
-                          onClick={() => void handleReviewWhatsappTask(task.id, true)}
-                          className="px-4 h-10 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer disabled:opacity-55"
-                        >
-                          {reviewingTaskId === task.id ? 'Saving...' : `Approve (+Rs. ${task.rewardAmount})`}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={reviewingTaskId === task.id}
-                          onClick={() => void handleReviewWhatsappTask(task.id, false)}
-                          className="px-4 h-10 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold cursor-pointer disabled:opacity-55"
-                        >
-                          Reject
-                        </button>
+          {db.whatsappTasks.filter((t) => t.status === whatsappTaskTab).length === 0 ? (
+            <div className="royal-glass-card rounded-3xl p-6 text-center">
+              <p className="text-xs text-purple-200/80 py-4">
+                No {whatsappTaskTab} WhatsApp screenshots found.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {db.whatsappTasks
+                .filter((t) => t.status === whatsappTaskTab)
+                .map((task) => {
+                  const isThisTaskReviewing = reviewingTaskId === task.id;
+                  const isJustCompleted = justCompletedTaskId === task.id;
+                  const isAnyTaskReviewing = Boolean(reviewingTaskId);
+
+                  return (
+                    <div
+                      key={task.id}
+                      className={`rounded-2xl border transition-all duration-300 p-4 flex flex-col sm:flex-row gap-4 justify-between items-start sm:items-center ${
+                        isThisTaskReviewing
+                          ? 'border-amber-400/80 bg-[#250d44] shadow-amber-500/10'
+                          : isJustCompleted
+                          ? 'border-emerald-400/90 bg-[#122822] shadow-emerald-500/20'
+                          : 'border-[#FDE68A]/35 bg-[#1B0738]/75'
+                      }`}
+                    >
+                      <div className="flex items-center gap-4">
+                        <ResilientImage
+                          src={sanitizeUrl(task.screenshotUrl)}
+                          alt="WhatsApp task screenshot"
+                          fallbackLabel="Receipt"
+                          onClick={() => setPreviewLightboxUrl(task.screenshotUrl || null)}
+                          className="w-20 h-20 rounded-xl object-cover border border-[#FDE68A]/40 cursor-pointer shrink-0"
+                        />
+                        <div className="text-xs space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="font-bold text-sm text-white">
+                              {task.userName} ({task.userPhone})
+                            </p>
+                            {isThisTaskReviewing && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-400/20 text-amber-300 border border-amber-400/40 animate-pulse">
+                                <span className="w-1.5 h-1.5 rounded-full bg-amber-300 animate-ping" />
+                                Processing...
+                              </span>
+                            )}
+                            {isJustCompleted && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-400/20 text-emerald-300 border border-emerald-400/40">
+                                ✓ Completed!
+                              </span>
+                            )}
+                          </div>
+                          <p className="font-mono text-[#FDE68A] font-bold">
+                            Reward: Rs. {task.rewardAmount}
+                          </p>
+                          <p
+                            className={`uppercase font-bold ${
+                              (isJustCompleted && justCompletedTaskAction === 'approved') ||
+                              task.status === 'approved'
+                                ? 'text-emerald-300'
+                                : (isJustCompleted && justCompletedTaskAction === 'rejected') ||
+                                  task.status === 'rejected'
+                                ? 'text-rose-300'
+                                : 'text-amber-300'
+                            }`}
+                          >
+                            {isJustCompleted ? justCompletedTaskAction : task.status}
+                          </p>
+                        </div>
                       </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
+
+                      {task.status === 'pending' && (
+                        <div className="flex gap-2 shrink-0">
+                          <button
+                            type="button"
+                            disabled={isAnyTaskReviewing}
+                            onClick={() => void handleReviewWhatsappTask(task.id, true)}
+                            className={`px-4 h-10 rounded-xl text-white text-xs font-semibold transition-all flex items-center justify-center gap-1.5 ${
+                              isThisTaskReviewing && reviewingTaskAction === 'approve'
+                                ? 'bg-emerald-700 opacity-90 cursor-wait'
+                                : isAnyTaskReviewing
+                                ? 'bg-emerald-600/40 text-emerald-200/50 cursor-not-allowed'
+                                : 'bg-emerald-600 hover:bg-emerald-500 cursor-pointer active:scale-95 shadow-md'
+                            }`}
+                          >
+                            {isThisTaskReviewing && reviewingTaskAction === 'approve' ? (
+                              <>
+                                <span className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                                <span>Approving...</span>
+                              </>
+                            ) : (
+                              `Approve (+Rs. ${task.rewardAmount})`
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isAnyTaskReviewing}
+                            onClick={() => void handleReviewWhatsappTask(task.id, false)}
+                            className={`px-4 h-10 rounded-xl text-white text-xs font-semibold transition-all flex items-center justify-center gap-1.5 ${
+                              isThisTaskReviewing && reviewingTaskAction === 'reject'
+                                ? 'bg-red-700 opacity-90 cursor-wait'
+                                : isAnyTaskReviewing
+                                ? 'bg-red-600/40 text-red-200/50 cursor-not-allowed'
+                                : 'bg-red-600 hover:bg-red-500 cursor-pointer active:scale-95 shadow-md'
+                            }`}
+                          >
+                            {isThisTaskReviewing && reviewingTaskAction === 'reject' ? (
+                              <>
+                                <span className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                                <span>Rejecting...</span>
+                              </>
+                            ) : (
+                              'Reject'
+                            )}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+            </div>
+          )}
         </div>
       )}
 
       {/* 5. WITHDRAWAL PROOFS SHOWCASE QUEUE */}
       {section === 'withdrawal_proofs' && (
         <div className="space-y-6">
-          <section className="royal-glass-card rounded-3xl p-5 sm:p-6 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <h2 className="font-display font-bold text-lg text-[#FDE68A]">
               Withdrawal Proofs Showcase Queue ({db.proofs.length})
             </h2>
-            {db.proofs.length === 0 ? (
-              <p className="text-xs text-purple-200/80 py-4">No withdrawal proofs submitted yet.</p>
-            ) : (
-              <div className="space-y-3">
-                {db.proofs.map((prf) => (
-                  <div
-                    key={prf.id}
-                    className="rounded-2xl border border-[#FDE68A]/35 bg-[#1B0738]/75 p-4 flex flex-col md:flex-row gap-4 justify-between items-start md:items-center"
+            <div className="flex items-center gap-1.5 bg-[#17052C] p-1.5 rounded-2xl border border-[#FDE68A]/30">
+              {(['pending', 'approved', 'rejected'] as const).map((tab) => {
+                const count = db.proofs.filter((p) => p.status === tab).length;
+                return (
+                  <button
+                    key={tab}
+                    type="button"
+                    onClick={() => setProofTab(tab)}
+                    className={`px-3.5 py-1.5 rounded-xl text-xs font-bold capitalize transition-all cursor-pointer ${
+                      proofTab === tab
+                        ? 'royal-btn-gold text-[#1E0B36]'
+                        : 'text-purple-200 hover:text-white'
+                    }`}
                   >
-                    <div className="flex items-center gap-4">
-                      <ResilientImage
-                        src={sanitizeUrl(prf.screenshotUrl)}
-                        alt="Withdrawal proof"
-                        fallbackLabel="Proof"
-                        onClick={() => setPreviewLightboxUrl(prf.screenshotUrl || null)}
-                        className="w-20 h-20 rounded-xl object-cover border border-[#FDE68A]/40 cursor-pointer"
-                      />
-                      <div className="text-xs space-y-1">
-                        <p className="font-bold text-sm text-white">{prf.userName}</p>
-                        <p className="text-purple-100">{prf.comment}</p>
-                        <p className="text-purple-200">
-                          Status: <span className="font-bold uppercase text-[#FDE68A]">{prf.status}</span>
-                          {prf.status === 'approved' ? ` · Rewarded Rs. ${prf.rewardAmount}` : ''}
-                        </p>
+                    {tab} ({count})
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {db.proofs.filter((p) => p.status === proofTab).length === 0 ? (
+            <div className="royal-glass-card rounded-3xl p-6 text-center">
+              <p className="text-xs text-purple-200/80 py-4">
+                No {proofTab} withdrawal proofs found.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {db.proofs
+                .filter((p) => p.status === proofTab)
+                .map((prf) => {
+                  const isThisProofReviewing = reviewingProofId === prf.id;
+                  const isJustCompleted = justCompletedProofId === prf.id;
+                  const isAnyProofReviewing = Boolean(reviewingProofId);
+
+                  return (
+                    <div
+                      key={prf.id}
+                      className={`rounded-2xl border transition-all duration-300 p-4 flex flex-col md:flex-row gap-4 justify-between items-start md:items-center ${
+                        isThisProofReviewing
+                          ? 'border-amber-400/80 bg-[#250d44] shadow-amber-500/10'
+                          : isJustCompleted
+                          ? 'border-emerald-400/90 bg-[#122822] shadow-emerald-500/20'
+                          : 'border-[#FDE68A]/35 bg-[#1B0738]/75'
+                      }`}
+                    >
+                      <div className="flex items-center gap-4">
+                        <ResilientImage
+                          src={sanitizeUrl(prf.screenshotUrl)}
+                          alt="Withdrawal proof"
+                          fallbackLabel="Proof"
+                          onClick={() => setPreviewLightboxUrl(prf.screenshotUrl || null)}
+                          className="w-20 h-20 rounded-xl object-cover border border-[#FDE68A]/40 cursor-pointer shrink-0"
+                        />
+                        <div className="text-xs space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="font-bold text-sm text-white">{prf.userName}</p>
+                            {isThisProofReviewing && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-400/20 text-amber-300 border border-amber-400/40 animate-pulse">
+                                <span className="w-1.5 h-1.5 rounded-full bg-amber-300 animate-ping" />
+                                Processing...
+                              </span>
+                            )}
+                            {isJustCompleted && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-400/20 text-emerald-300 border border-emerald-400/40">
+                                ✓ Completed!
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-purple-100">{prf.comment}</p>
+                          <p className="text-purple-200">
+                            Status:{' '}
+                            <span
+                              className={`font-bold uppercase ${
+                                (isJustCompleted && justCompletedProofAction === 'approved') ||
+                                prf.status === 'approved'
+                                  ? 'text-emerald-300'
+                                  : (isJustCompleted && justCompletedProofAction === 'rejected') ||
+                                    prf.status === 'rejected'
+                                  ? 'text-rose-300'
+                                  : 'text-[#FDE68A]'
+                              }`}
+                            >
+                              {isJustCompleted ? justCompletedProofAction : prf.status}
+                            </span>
+                            {prf.status === 'approved' ? ` · Rewarded Rs. ${prf.rewardAmount}` : ''}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {prf.status === 'pending' && (
+                          <>
+                            <label className="text-xs text-purple-100 flex items-center gap-1.5">
+                              <span>Reward (1-10):</span>
+                              <input
+                                type="number"
+                                min={1}
+                                max={10}
+                                placeholder="Auto"
+                                disabled={isAnyProofReviewing}
+                                value={proofRewards[prf.id] ?? ''}
+                                onChange={(e) =>
+                                  setProofRewards({
+                                    ...proofRewards,
+                                    [prf.id]: Number(e.target.value),
+                                  })
+                                }
+                                className="w-16 h-9 px-2 rounded-lg royal-gaming-input font-mono text-xs disabled:opacity-50"
+                              />
+                            </label>
+                            <button
+                              type="button"
+                              disabled={isAnyProofReviewing}
+                              onClick={() => void handleReviewProof(prf.id, true)}
+                              className={`px-4 h-9 rounded-xl text-white text-xs font-semibold transition-all flex items-center justify-center gap-1.5 ${
+                                isThisProofReviewing && reviewingProofAction === 'approve'
+                                  ? 'bg-emerald-700 opacity-90 cursor-wait'
+                                  : isAnyProofReviewing
+                                  ? 'bg-emerald-600/40 text-emerald-200/50 cursor-not-allowed'
+                                  : 'bg-emerald-600 hover:bg-emerald-500 cursor-pointer active:scale-95 shadow-md'
+                              }`}
+                            >
+                              {isThisProofReviewing && reviewingProofAction === 'approve' ? (
+                                <>
+                                  <span className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                                  <span>Approving...</span>
+                                </>
+                              ) : (
+                                'Approve & Reward (1–10 PKR)'
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isAnyProofReviewing}
+                              onClick={() => void handleReviewProof(prf.id, false)}
+                              className={`px-4 h-9 rounded-xl text-white text-xs font-semibold transition-all flex items-center justify-center gap-1.5 ${
+                                isThisProofReviewing && reviewingProofAction === 'reject'
+                                  ? 'bg-amber-700 opacity-90 cursor-wait'
+                                  : isAnyProofReviewing
+                                  ? 'bg-amber-600/40 text-amber-200/50 cursor-not-allowed'
+                                  : 'bg-amber-600 hover:bg-amber-500 cursor-pointer active:scale-95 shadow-md'
+                              }`}
+                            >
+                              {isThisProofReviewing && reviewingProofAction === 'reject' ? (
+                                <>
+                                  <span className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                                  <span>Rejecting...</span>
+                                </>
+                              ) : (
+                                'Reject'
+                              )}
+                            </button>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteProof(prf.id)}
+                          disabled={deletingProofId === prf.id || isAnyProofReviewing}
+                          className="px-4 h-9 rounded-xl bg-rose-600 hover:bg-rose-500 border border-rose-300/50 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-55"
+                        >
+                          <RoyalSvg kind="trash" className="w-3.5 h-3.5" />
+                          <span>{deletingProofId === prf.id ? 'Deleting...' : 'Delete'}</span>
+                        </button>
                       </div>
                     </div>
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      {prf.status === 'pending' && (
-                        <>
-                          <label className="text-xs text-purple-100 flex items-center gap-1.5">
-                            <span>Reward (1-10):</span>
-                            <input
-                              type="number"
-                              min={1}
-                              max={10}
-                              placeholder="Auto"
-                              value={proofRewards[prf.id] ?? ''}
-                              onChange={(e) =>
-                                setProofRewards({
-                                  ...proofRewards,
-                                  [prf.id]: Number(e.target.value),
-                                })
-                              }
-                              className="w-16 h-9 px-2 rounded-lg royal-gaming-input font-mono text-xs"
-                            />
-                          </label>
-                          <button
-                            type="button"
-                            disabled={reviewingProofId === prf.id}
-                            onClick={() => void handleReviewProof(prf.id, true)}
-                            className="px-4 h-9 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer disabled:opacity-55"
-                          >
-                            {reviewingProofId === prf.id ? 'Saving...' : 'Approve & Reward (1–10 PKR)'}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={reviewingProofId === prf.id}
-                            onClick={() => void handleReviewProof(prf.id, false)}
-                            className="px-4 h-9 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold cursor-pointer disabled:opacity-55"
-                          >
-                            Reject
-                          </button>
-                        </>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => void handleDeleteProof(prf.id)}
-                        disabled={deletingProofId === prf.id}
-                        className="px-4 h-9 rounded-xl bg-rose-600 hover:bg-rose-500 border border-rose-300/50 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-55"
-                      >
-                        <RoyalSvg kind="trash" className="w-3.5 h-3.5" />
-                        <span>{deletingProofId === prf.id ? 'Deleting...' : 'Delete'}</span>
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
+                  );
+                })}
+            </div>
+          )}
         </div>
       )}
 
@@ -2425,12 +2773,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => {
+                onClick={async () => {
+                  const res = await updateAdminSettingsApi({ planListPosterUrl: DEFAULT_PLAN_POSTER_URL });
+                  if (!res.ok) {
+                    showToast({ type: 'error', title: 'Save Failed', message: res.error || 'Could not reset poster URL.' });
+                    return;
+                  }
                   setPosterUrlInput(DEFAULT_PLAN_POSTER_URL);
-                  onUpdateDb({
-                    ...db,
-                    settings: { ...db.settings, planListPosterUrl: DEFAULT_PLAN_POSTER_URL },
-                  });
+                  onUpdateDb(
+                    {
+                      ...db,
+                      settings: { ...db.settings, planListPosterUrl: DEFAULT_PLAN_POSTER_URL },
+                    },
+                    { skipRemote: true }
+                  );
                   flashNotice('Reset Plan List Poster to official default image.');
                 }}
                 className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold text-[#FDE68A] cursor-pointer self-start sm:self-auto"
@@ -2479,12 +2835,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   />
                   <button
                     type="button"
-                    onClick={() => {
+                    onClick={async () => {
                       const clean = posterUrlInput.trim() || DEFAULT_PLAN_POSTER_URL;
-                      onUpdateDb({
-                        ...db,
-                        settings: { ...db.settings, planListPosterUrl: clean },
-                      });
+                      const res = await updateAdminSettingsApi({ planListPosterUrl: clean });
+                      if (!res.ok) {
+                        showToast({ type: 'error', title: 'Save Failed', message: res.error || 'Could not save poster URL.' });
+                        return;
+                      }
+                      onUpdateDb(
+                        {
+                          ...db,
+                          settings: { ...db.settings, planListPosterUrl: clean },
+                        },
+                        { skipRemote: true }
+                      );
                       flashNotice('Saved custom Plan List Poster URL.');
                     }}
                     className="px-4 h-10 rounded-xl royal-btn-glow text-xs font-bold cursor-pointer shrink-0"
@@ -2672,14 +3036,23 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() =>
-                          onUpdateDb({
-                            ...db,
-                            plans: db.plans.map((item) =>
-                              item.id === p.id ? { ...item, isActive: !item.isActive } : item
-                            ),
-                          })
-                        }
+                        onClick={async () => {
+                          const nextActive = !p.isActive;
+                          const res = await updatePlanApi(p.id, { isActive: nextActive });
+                          if (!res.ok) {
+                            showToast({ type: 'error', title: 'Error', message: res.error || 'Failed to update plan status.' });
+                            return;
+                          }
+                          onUpdateDb(
+                            {
+                              ...db,
+                              plans: db.plans.map((item) =>
+                                item.id === p.id ? { ...item, isActive: nextActive } : item
+                              ),
+                            },
+                            { skipRemote: true }
+                          );
+                        }}
                         className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer ${
                           p.isActive
                             ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/50'
@@ -2690,12 +3063,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() =>
-                          onUpdateDb({
-                            ...db,
-                            plans: db.plans.filter((item) => item.id !== p.id),
-                          })
-                        }
+                        onClick={async () => {
+                          const res = await deletePlanApi(p.id);
+                          if (!res.ok) {
+                            showToast({ type: 'error', title: 'Error', message: res.error || 'Failed to delete plan.' });
+                            return;
+                          }
+                          onUpdateDb(
+                            {
+                              ...db,
+                              plans: db.plans.filter((item) => item.id !== p.id),
+                            },
+                            { skipRemote: true }
+                          );
+                          flashNotice(`Deleted plan "${p.name}".`);
+                        }}
                         className="px-3 py-1.5 rounded-lg bg-red-500/20 border border-red-400/40 text-red-200 font-semibold cursor-pointer"
                       >
                         Delete
@@ -2935,12 +3317,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       <div className="flex items-center gap-2 shrink-0">
                         <button
                           type="button"
-                          onClick={() => {
-                            onUpdateDb({
-                              ...db,
-                              userPlans: db.userPlans.filter((item) => item.id !== up.id),
-                            });
-                            flashNotice('Removed user plan record.');
+                          onClick={async () => {
+                            const res = await deleteAdminUserPlanApi(up.id);
+                            if (!res.ok) {
+                              showToast({ type: 'error', title: 'Delete Failed', message: res.error || 'Could not remove user plan from database.' });
+                              return;
+                            }
+                            onUpdateDb(
+                              {
+                                ...db,
+                                userPlans: db.userPlans.filter((item) => item.id !== up.id),
+                              },
+                              { skipRemote: true }
+                            );
+                            flashNotice('Removed user plan record from database.');
                           }}
                           className="px-3 py-1.5 rounded-xl bg-red-600/20 border border-red-400/40 text-red-200 font-semibold cursor-pointer hover:bg-red-600/30"
                         >
@@ -3047,12 +3437,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           showToast({ type: 'error', title: 'Error', message: res.error || 'Failed to update promo.' });
                           return;
                         }
-                        onUpdateDb({
-                          ...db,
-                          promoCodes: promoCodes.map((item) =>
-                            item.id === promo.id ? { ...item, isActive: nextActive } : item
-                          ),
-                        });
+                        onUpdateDb(
+                          {
+                            ...db,
+                            promoCodes: promoCodes.map((item) =>
+                              item.id === promo.id ? { ...item, isActive: nextActive } : item
+                            ),
+                          },
+                          { skipRemote: true }
+                        );
                       }}
                       className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer ${
                         promo.isActive
@@ -3070,10 +3463,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           showToast({ type: 'error', title: 'Error', message: res.error || 'Failed to delete promo.' });
                           return;
                         }
-                        onUpdateDb({
-                          ...db,
-                          promoCodes: promoCodes.filter((item) => item.id !== promo.id),
-                        });
+                        onUpdateDb(
+                          {
+                            ...db,
+                            promoCodes: promoCodes.filter((item) => item.id !== promo.id),
+                          },
+                          { skipRemote: true }
+                        );
                         flashNotice(`Deleted promo code ${promo.code}.`);
                       }}
                       className="px-3 py-1.5 rounded-lg bg-red-500/20 border border-red-400/40 text-red-200 font-semibold cursor-pointer"
@@ -3208,16 +3604,23 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     </label>
                     <button
                       type="button"
-                      onClick={() =>
-                        onUpdateDb({
-                          ...db,
-                          paymentMethods: db.paymentMethods.map((item) =>
-                            item.id === m.id
-                              ? { ...item, isAvailable: !item.isAvailable }
-                              : item
-                          ),
-                        })
-                      }
+                      onClick={async () => {
+                        const updated = { ...m, isAvailable: !m.isAvailable };
+                        const res = await upsertPaymentMethodApi(updated);
+                        if (!res.ok) {
+                          showToast({ type: 'error', title: 'Error', message: res.error || 'Failed to update payment method.' });
+                          return;
+                        }
+                        onUpdateDb(
+                          {
+                            ...db,
+                            paymentMethods: db.paymentMethods.map((item) =>
+                              item.id === m.id ? updated : item
+                            ),
+                          },
+                          { skipRemote: true }
+                        );
+                      }}
                       className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer ${
                         m.isAvailable
                           ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/50'
@@ -3228,12 +3631,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() =>
-                        onUpdateDb({
-                          ...db,
-                          paymentMethods: db.paymentMethods.filter((item) => item.id !== m.id),
-                        })
-                      }
+                      onClick={async () => {
+                        const res = await deletePaymentMethodApi(m.id);
+                        if (!res.ok) {
+                          showToast({ type: 'error', title: 'Error', message: res.error || 'Failed to delete payment method.' });
+                          return;
+                        }
+                        onUpdateDb(
+                          {
+                            ...db,
+                            paymentMethods: db.paymentMethods.filter((item) => item.id !== m.id),
+                          },
+                          { skipRemote: true }
+                        );
+                        flashNotice(`Deleted payment method "${m.name}".`);
+                      }}
                       className="px-3 py-1.5 rounded-lg bg-red-500/20 border border-red-400/40 text-red-200 font-semibold cursor-pointer"
                     >
                       Delete
@@ -3567,16 +3979,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           </button>
                           <button
                             type="button"
-                            onClick={() =>
-                              onUpdateDb({
-                                ...db,
-                                users: db.users.map((item) =>
-                                  item.id === u.id
-                                    ? { ...item, isTeamLeader: !item.isTeamLeader }
-                                    : item
-                                ),
-                              })
-                            }
+                            onClick={async () => {
+                              const nextLeader = !u.isTeamLeader;
+                              const res = await updateAdminUserApi(u.id, { isTeamLeader: nextLeader });
+                              if (!res.ok) {
+                                showToast({ type: 'error', title: 'Update Failed', message: res.error || 'Failed to update Team Leader status.' });
+                                return;
+                              }
+                              onUpdateDb(
+                                {
+                                  ...db,
+                                  users: db.users.map((item) =>
+                                    item.id === u.id
+                                      ? { ...item, isTeamLeader: nextLeader }
+                                      : item
+                                  ),
+                                },
+                                { skipRemote: true }
+                              );
+                              flashNotice(
+                                nextLeader
+                                  ? `${u.name} marked as Team Leader.`
+                                  : `Removed Team Leader role from ${u.name}.`
+                              );
+                            }}
                             className="px-2.5 py-1.5 rounded-lg border border-amber-400/45 bg-amber-500/20 font-semibold text-[#FDE68A] text-[11px] cursor-pointer"
                           >
                             {u.isTeamLeader ? 'Unset Leader' : 'Leader'}
@@ -4471,10 +4897,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
               <div className="grid sm:grid-cols-2 gap-3">
                 <label
-                  onClick={() => {
-                    const next = { ...settingsForm, withdrawalTaxMode: 'deduct_from_amount' as const };
-                    setSettingsForm(next);
-                    onUpdateDb({ ...db, settings: { ...db.settings, withdrawalTaxMode: 'deduct_from_amount' } });
+                  onClick={async () => {
+                    if (settingsForm.withdrawalTaxMode === 'deduct_from_amount') return;
+                    const res = await updateAdminSettingsApi({ withdrawalTaxMode: 'deduct_from_amount' });
+                    if (!res.ok) {
+                      showToast({ type: 'error', title: 'Update Failed', message: res.error || 'Could not update tax mode.' });
+                      return;
+                    }
+                    setSettingsForm({ ...settingsForm, withdrawalTaxMode: 'deduct_from_amount' });
+                    onUpdateDb(
+                      { ...db, settings: { ...db.settings, withdrawalTaxMode: 'deduct_from_amount' } },
+                      { skipRemote: true }
+                    );
                     flashNotice('Switched to Mode A: Tax Deducted From Amount.');
                   }}
                   className={`p-3.5 rounded-xl border flex flex-col justify-between gap-2 cursor-pointer transition-all ${
@@ -4489,10 +4923,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       type="radio"
                       name="withdrawalTaxMode"
                       checked={settingsForm.withdrawalTaxMode === 'deduct_from_amount'}
-                      onChange={() => {
-                        setSettingsForm({ ...settingsForm, withdrawalTaxMode: 'deduct_from_amount' });
-                        onUpdateDb({ ...db, settings: { ...db.settings, withdrawalTaxMode: 'deduct_from_amount' } });
-                      }}
+                      onChange={() => {}}
                       className="accent-amber-400"
                     />
                   </div>
@@ -4502,10 +4933,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </label>
 
                 <label
-                  onClick={() => {
-                    const next = { ...settingsForm, withdrawalTaxMode: 'pay_first' as const };
-                    setSettingsForm(next);
-                    onUpdateDb({ ...db, settings: { ...db.settings, withdrawalTaxMode: 'pay_first' } });
+                  onClick={async () => {
+                    if (settingsForm.withdrawalTaxMode === 'pay_first') return;
+                    const res = await updateAdminSettingsApi({ withdrawalTaxMode: 'pay_first' });
+                    if (!res.ok) {
+                      showToast({ type: 'error', title: 'Update Failed', message: res.error || 'Could not update tax mode.' });
+                      return;
+                    }
+                    setSettingsForm({ ...settingsForm, withdrawalTaxMode: 'pay_first' });
+                    onUpdateDb(
+                      { ...db, settings: { ...db.settings, withdrawalTaxMode: 'pay_first' } },
+                      { skipRemote: true }
+                    );
                     flashNotice('Switched to Mode B: User Must Pay Tax First (Active Immediately).');
                   }}
                   className={`p-3.5 rounded-xl border flex flex-col justify-between gap-2 cursor-pointer transition-all ${
@@ -4520,10 +4959,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       type="radio"
                       name="withdrawalTaxMode"
                       checked={settingsForm.withdrawalTaxMode === 'pay_first'}
-                      onChange={() => {
-                        setSettingsForm({ ...settingsForm, withdrawalTaxMode: 'pay_first' });
-                        onUpdateDb({ ...db, settings: { ...db.settings, withdrawalTaxMode: 'pay_first' } });
-                      }}
+                      onChange={() => {}}
                       className="accent-amber-400"
                     />
                   </div>
@@ -4806,44 +5242,76 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         createPortal(
           <div className="fixed inset-0 z-[9500] bg-[#120426]/90 flex items-center justify-center p-4">
             <form
-              onSubmit={(e) => {
+              onSubmit={async (e) => {
                 e.preventDefault();
+                if (savingBalanceAdjust) return;
                 const delta = Math.max(1, Math.round(Number(balanceAmountInput)));
                 if (!Number.isFinite(delta) || delta <= 0) return;
 
                 const isPlus = balanceModal.mode === 'plus';
                 const target = balanceModal.user;
-                const nextBalance = isPlus
-                  ? target.balance + delta
-                  : Math.max(0, target.balance - delta);
 
-                onUpdateDb({
-                  ...db,
-                  users: db.users.map((u) =>
-                    u.id === target.id ? { ...u, balance: nextBalance } : u
-                  ),
-                  transactions: [
+                setSavingBalanceAdjust(true);
+                try {
+                  const res = await adjustAdminUserBalanceApi(target.id, {
+                    mode: balanceModal.mode,
+                    amount: delta,
+                  });
+
+                  if (!res.ok) {
+                    showToast({
+                      type: 'error',
+                      title: 'Balance Update Failed',
+                      message: res.error || 'Could not update user balance in MySQL.',
+                    });
+                    return;
+                  }
+
+                  const nextBalance =
+                    res.balance ??
+                    (isPlus ? target.balance + delta : Math.max(0, target.balance - delta));
+                  const nextUsers = db.users.map((u) =>
+                    u.id === target.id
+                      ? res.user
+                        ? { ...u, ...res.user, balance: nextBalance }
+                        : { ...u, balance: nextBalance }
+                      : u
+                  );
+                  const txItem = res.transaction ?? {
+                    id: generateId(),
+                    userId: target.id,
+                    type: 'admin_adjustment' as const,
+                    title: isPlus
+                      ? `Admin Balance Added (+Rs. ${delta.toLocaleString()})`
+                      : `Admin Balance Cut (-Rs. ${delta.toLocaleString()})`,
+                    amount: delta,
+                    meta: `New balance: Rs. ${nextBalance.toLocaleString()}`,
+                    createdAt: new Date().toISOString(),
+                  };
+
+                  onUpdateDb(
                     {
-                      id: generateId(),
-                      userId: target.id,
-                      type: 'admin_adjustment',
-                      title: isPlus
-                        ? `Admin Balance Added (+Rs. ${delta.toLocaleString()})`
-                        : `Admin Balance Cut (-Rs. ${delta.toLocaleString()})`,
-                      amount: delta,
-                      meta: `New balance: Rs. ${nextBalance.toLocaleString()}`,
-                      createdAt: new Date().toISOString(),
+                      ...db,
+                      users: nextUsers,
+                      transactions: [txItem, ...db.transactions],
                     },
-                    ...db.transactions,
-                  ],
-                });
+                    { skipRemote: true }
+                  );
 
-                flashNotice(
-                  isPlus
-                    ? `Added Rs. ${delta.toLocaleString()} to ${target.name}'s wallet.`
-                    : `Deducted Rs. ${delta.toLocaleString()} from ${target.name}'s wallet.`
-                );
-                setBalanceModal(null);
+                  flashNotice(
+                    isPlus
+                      ? `Added Rs. ${delta.toLocaleString()} to ${target.name}'s wallet (New: Rs. ${nextBalance.toLocaleString()}).`
+                      : `Deducted Rs. ${delta.toLocaleString()} from ${target.name}'s wallet (New: Rs. ${nextBalance.toLocaleString()}).`
+                  );
+                  setBalanceModal(null);
+
+                  const fresh = await pullRemoteState(db.settings);
+                  if (fresh) {
+                    onUpdateDb(fresh, { skipRemote: true });
+                  }
+                } finally {
+                  setSavingBalanceAdjust(false);
+                }
               }}
               className="bg-[#180534] border border-[#FDE68A]/40 w-full max-w-sm rounded-3xl p-6 space-y-4 shadow-2xl"
             >
@@ -4871,30 +5339,42 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   type="number"
                   required
                   min={1}
+                  disabled={savingBalanceAdjust}
                   value={balanceAmountInput}
                   onChange={(e) => setBalanceAmountInput(e.target.value)}
                   placeholder="e.g. 500"
-                  className="w-full h-11 px-3.5 rounded-xl royal-gaming-input font-mono text-base font-bold"
+                  className="w-full h-11 px-3.5 rounded-xl royal-gaming-input font-mono text-base font-bold disabled:opacity-60"
                 />
               </div>
 
               <div className="flex gap-2 justify-end">
                 <button
                   type="button"
+                  disabled={savingBalanceAdjust}
                   onClick={() => setBalanceModal(null)}
-                  className="px-4 h-10 rounded-xl border border-[#FDE68A]/35 text-xs font-semibold text-purple-100 cursor-pointer"
+                  className="px-4 h-10 rounded-xl border border-[#FDE68A]/35 text-xs font-semibold text-purple-100 cursor-pointer disabled:opacity-50"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className={`px-5 h-10 rounded-xl text-xs font-extrabold cursor-pointer ${
+                  disabled={savingBalanceAdjust}
+                  className={`px-5 h-10 rounded-xl text-xs font-extrabold cursor-pointer disabled:opacity-60 flex items-center gap-1.5 ${
                     balanceModal.mode === 'plus'
                       ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
                       : 'bg-rose-600 hover:bg-rose-500 text-white'
                   }`}
                 >
-                  {balanceModal.mode === 'plus' ? 'Add Balance' : 'Cut Balance'}
+                  {savingBalanceAdjust ? (
+                    <>
+                      <span className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                      <span>Saving...</span>
+                    </>
+                  ) : balanceModal.mode === 'plus' ? (
+                    'Add Balance'
+                  ) : (
+                    'Cut Balance'
+                  )}
                 </button>
               </div>
             </form>
@@ -4910,38 +5390,46 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                if (!editName.trim() || !editPhone.trim()) return;
-                const res = await updateAdminUserApi(editUserModal.id, {
-                  name: editName.trim(),
-                  phone: normalizePhone(editPhone),
-                  referralCode: editRefCode.trim().toUpperCase() || editUserModal.referralCode,
-                  referredByCode: editReferredBy.trim().toUpperCase() || null,
-                  isTeamLeader: editIsLeader,
-                  password: editPassword.trim() || undefined,
-                });
-                if (!res.ok) {
-                  showToast({ type: 'error', title: 'Update Failed', message: res.error || 'Failed to update user details.' });
-                  return;
+                if (savingEditUser || !editName.trim() || !editPhone.trim()) return;
+                setSavingEditUser(true);
+                try {
+                  const res = await updateAdminUserApi(editUserModal.id, {
+                    name: editName.trim(),
+                    phone: normalizePhone(editPhone),
+                    referralCode: editRefCode.trim().toUpperCase() || editUserModal.referralCode,
+                    referredByCode: editReferredBy.trim().toUpperCase() || null,
+                    isTeamLeader: editIsLeader,
+                    password: editPassword.trim() || undefined,
+                  });
+                  if (!res.ok) {
+                    showToast({ type: 'error', title: 'Update Failed', message: res.error || 'Failed to update user details.' });
+                    return;
+                  }
+                  onUpdateDb(
+                    {
+                      ...db,
+                      users: db.users.map((u) =>
+                        u.id === editUserModal.id
+                          ? {
+                              ...u,
+                              name: editName.trim(),
+                              phone: normalizePhone(editPhone),
+                              referralCode: editRefCode.trim().toUpperCase() || u.referralCode,
+                              referredByCode: editReferredBy.trim().toUpperCase() || null,
+                              isTeamLeader: editIsLeader,
+                            }
+                          : u
+                      ),
+                    },
+                    { skipRemote: true }
+                  );
+                  flashNotice(`Updated details & password for ${editName.trim()}.`);
+                  setEditUserModal(null);
+                  const fresh = await pullRemoteState(db.settings);
+                  if (fresh) onUpdateDb(fresh, { skipRemote: true });
+                } finally {
+                  setSavingEditUser(false);
                 }
-                onUpdateDb({
-                  ...db,
-                  users: db.users.map((u) =>
-                    u.id === editUserModal.id
-                      ? {
-                          ...u,
-                          name: editName.trim(),
-                          phone: normalizePhone(editPhone),
-                          referralCode: editRefCode.trim().toUpperCase() || u.referralCode,
-                          referredByCode: editReferredBy.trim().toUpperCase() || null,
-                          isTeamLeader: editIsLeader,
-                        }
-                      : u
-                  ),
-                });
-                flashNotice(`Updated details & password for ${editName.trim()}.`);
-                setEditUserModal(null);
-                const fresh = await pullRemoteState(db.settings);
-                if (fresh) onUpdateDb(fresh);
               }}
               className="bg-[#180534] border border-[#FDE68A]/40 w-full max-w-md rounded-3xl p-6 space-y-4 shadow-2xl"
             >
@@ -5019,16 +5507,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <div className="flex gap-2 justify-end pt-2">
                 <button
                   type="button"
+                  disabled={savingEditUser}
                   onClick={() => setEditUserModal(null)}
-                  className="px-4 h-10 rounded-xl border border-[#FDE68A]/35 text-xs font-semibold text-purple-100 cursor-pointer"
+                  className="px-4 h-10 rounded-xl border border-[#FDE68A]/35 text-xs font-semibold text-purple-100 cursor-pointer disabled:opacity-50"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-5 h-10 rounded-xl royal-btn-gold text-xs font-bold cursor-pointer"
+                  disabled={savingEditUser}
+                  className="px-5 h-10 rounded-xl royal-btn-gold text-xs font-bold cursor-pointer disabled:opacity-60 flex items-center gap-1.5"
                 >
-                  Save Changes
+                  {savingEditUser ? (
+                    <>
+                      <span className="w-3.5 h-3.5 border-2 border-[#20063F]/30 border-t-[#20063F] rounded-full animate-spin" />
+                      <span>Saving...</span>
+                    </>
+                  ) : (
+                    'Save Changes'
+                  )}
                 </button>
               </div>
             </form>

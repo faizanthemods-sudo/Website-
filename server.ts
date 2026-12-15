@@ -41,7 +41,7 @@ async function startServer() {
     })
   );
 
-  app.use(express.json({ limit: '8mb' }));
+  app.use(express.json({ limit: '25mb' }));
   app.use('/api', apiRoutes);
 
   const uploadsDir = path.resolve(process.cwd(), 'public', 'uploads');

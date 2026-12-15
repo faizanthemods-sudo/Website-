@@ -28,7 +28,7 @@ interface MorePageProps {
   isBalanceSyncing?: boolean;
   screenPrefs: ScreenPreferences;
   onUpdateScreenPrefs: (next: ScreenPreferences) => void;
-  onUpdateDb: (next: AppDatabase) => void;
+  onUpdateDb: (next: AppDatabase, options?: { skipRemote?: boolean }) => void;
   onNavigate: (tab: AppTab) => void;
   onOpenSupport: () => void;
   onLogout: () => void;
@@ -154,7 +154,7 @@ export const MorePage: React.FC<MorePageProps> = ({
       const reward = Number(res.rewardAmount ?? 0);
       const freshDb = await hydrateDatabaseFromServer();
       if (freshDb) {
-        onUpdateDb(freshDb);
+        onUpdateDb(freshDb, { skipRemote: true });
       } else {
         onUpdateDb({
           ...db,
