@@ -826,3 +826,49 @@ export async function fetchAdminSpinSummaryApi(): Promise<{
     };
   }
 }
+
+export async function reviewDepositApi(
+  depositId: string,
+  approve: boolean
+): Promise<{ ok: boolean; status?: string; error?: string }> {
+  try {
+    const res = await apiFetch(`/deposits/${encodeURIComponent(depositId)}/review`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: approve ? 'approved' : 'rejected' }),
+    });
+    const json = (await res.json().catch(() => ({}))) as { ok?: boolean; status?: string; error?: string };
+    if (!res.ok) {
+      return { ok: false, error: json.error || 'Failed to review deposit.' };
+    }
+    return { ok: true, status: json.status };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to review deposit.',
+    };
+  }
+}
+
+export async function reviewWithdrawalApi(
+  withdrawalId: string,
+  approve: boolean
+): Promise<{ ok: boolean; status?: string; error?: string }> {
+  try {
+    const res = await apiFetch(`/withdrawals/${encodeURIComponent(withdrawalId)}/review`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: approve ? 'approved' : 'rejected' }),
+    });
+    const json = (await res.json().catch(() => ({}))) as { ok?: boolean; status?: string; error?: string };
+    if (!res.ok) {
+      return { ok: false, error: json.error || 'Failed to review withdrawal.' };
+    }
+    return { ok: true, status: json.status };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to review withdrawal.',
+    };
+  }
+}

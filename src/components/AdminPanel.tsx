@@ -31,8 +31,11 @@ import {
   getBackendDiagnostics,
   markThreadChatReadApi,
   moderateAdminUserApi,
+  pullRemoteState,
+  reviewDepositApi,
   reviewProofApi,
   reviewWhatsappTaskApi,
+  reviewWithdrawalApi,
   sendChatMessageDirectly,
   togglePromoApi,
   updateAdminSettingsApi,
@@ -470,113 +473,39 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     window.setTimeout(() => setNotice(''), 4000);
   };
 
-  const handleReviewDeposit = (depositId: string, approve: boolean) => {
+  const handleReviewDeposit = async (depositId: string, approve: boolean) => {
     const dep = db.deposits.find((d) => d.id === depositId);
     if (!dep || dep.status !== 'pending') return;
 
-    let nextDb: AppDatabase = {
-      ...db,
-      deposits: db.deposits.map((d) =>
-        d.id === depositId
-          ? {
-              ...d,
-              status: approve ? 'approved' : 'rejected',
-              reviewedAt: new Date().toISOString(),
-            }
-          : d
-      ),
-    };
+    const res = await reviewDepositApi(depositId, approve);
+    if (!res.ok) {
+      showToast({ type: 'error', title: 'Review Failed', message: res.error || 'Failed to review deposit.' });
+      return;
+    }
 
     if (approve) {
-      const catalogPlan = db.plans.find((p) => p.id === dep.planId);
-      const effectivePlan: InvestmentPlan = catalogPlan || {
-        id: dep.planId,
-        name: dep.planName,
-        price: dep.amount,
-        dailyProfit: Math.max(1, Math.round(dep.amount * 0.2)),
-        durationDays: 50,
-        neverExpire: false,
-        firstIncomeMode: 'instant',
-        description: dep.planName,
-        isActive: true,
-        createdAt: dep.createdAt,
-      };
-      nextDb = activateUserPlan(nextDb, {
-        userId: dep.userId,
-        plan: effectivePlan,
-        investedAmountOverride: dep.amount,
-        activatedByAdmin: false,
-      });
-      nextDb = {
-        ...nextDb,
-        transactions: [
-          {
-            id: generateId(),
-            userId: dep.userId,
-            type: 'deposit',
-            title: `Deposit Approved (${dep.planName})`,
-            amount: dep.amount,
-            meta: `${dep.methodName} · Plan Activated`,
-            createdAt: new Date().toISOString(),
-          },
-          ...nextDb.transactions,
-        ],
-      };
       flashNotice(`Approved deposit for ${dep.userName} & activated ${dep.planName}.`);
     } else {
       flashNotice(`Rejected deposit for ${dep.userName}.`);
     }
 
-    onUpdateDb(nextDb);
+    const fresh = await pullRemoteState(db.settings);
+    if (fresh) {
+      onUpdateDb(fresh);
+    }
   };
 
-  const handleReviewWithdrawal = (wdId: string, approve: boolean) => {
+  const handleReviewWithdrawal = async (wdId: string, approve: boolean) => {
     const wd = db.withdrawals.find((w) => w.id === wdId);
     if (!wd || wd.status !== 'pending') return;
 
+    const res = await reviewWithdrawalApi(wdId, approve);
+    if (!res.ok) {
+      showToast({ type: 'error', title: 'Review Failed', message: res.error || 'Failed to review withdrawal.' });
+      return;
+    }
+
     const isModeB = wd.taxMode === 'pay_first';
-
-    const nextWithdrawals = db.withdrawals.map((w) =>
-      w.id === wdId
-        ? {
-            ...w,
-            status: approve ? ('approved' as const) : ('rejected' as const),
-            reviewedAt: new Date().toISOString(),
-          }
-        : w
-    );
-
-    const nextUsers = db.users.map((u) => {
-      if (u.id !== wd.userId) return u;
-      if (approve) {
-        return { ...u, totalWithdrawn: u.totalWithdrawn + wd.grossAmount };
-      }
-      return { ...u, balance: u.balance + wd.grossAmount };
-    });
-
-    const nextTransactions = db.transactions.map((tx) => {
-      if (
-        tx.userId === wd.userId &&
-        tx.type === 'withdrawal' &&
-        tx.amount === wd.grossAmount &&
-        tx.meta?.startsWith('Pending')
-      ) {
-        return {
-          ...tx,
-          meta: `${approve ? 'Approved' : 'Rejected & Refunded'} · ${wd.accountNumber}${
-            isModeB ? (approve ? ' · Tax Paid & Verified' : ' · Tax Proof Rejected') : ''
-          }`,
-        };
-      }
-      return tx;
-    });
-
-    onUpdateDb({
-      ...db,
-      withdrawals: nextWithdrawals,
-      users: nextUsers,
-      transactions: nextTransactions,
-    });
     flashNotice(
       approve
         ? isModeB
@@ -586,6 +515,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         ? `Withdrawal & Advance Tax payment both REJECTED. Rs. ${wd.grossAmount.toLocaleString()} refunded to ${wd.userName}.`
         : `Withdrawal rejected and Rs. ${wd.grossAmount.toLocaleString()} refunded to ${wd.userName}.`
     );
+
+    const fresh = await pullRemoteState(db.settings);
+    if (fresh) {
+      onUpdateDb(fresh);
+    }
   };
 
   const handleReviewWhatsappTask = async (taskId: string, approve: boolean) => {

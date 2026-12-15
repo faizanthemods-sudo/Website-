@@ -494,14 +494,98 @@ export async function reviewDeposit(req: AuthenticatedRequest, res: Response): P
   }
 
   try {
-    await ensureSchema();
-    await getDbPool().query(
-      'UPDATE deposits SET status = ?, reviewed_at = ? WHERE id = ?',
-      [decision, toMysqlDatetime(new Date()), depositId]
-    );
-    res.json({ ok: true });
+    const result = await withTransaction(async (conn) => {
+      const [rows] = await conn.query<RowDataPacket[]>(
+        'SELECT * FROM deposits WHERE id = ? FOR UPDATE',
+        [depositId]
+      );
+      if (!rows.length) {
+        const err = new Error('Deposit not found.');
+        (err as Error & { statusCode?: number }).statusCode = 404;
+        throw err;
+      }
+      const dep = rows[0];
+      if (dep.status !== 'pending') {
+        return { status: String(dep.status), alreadyReviewed: true };
+      }
+
+      const nowDt = toMysqlDatetime(new Date());
+      await conn.query('UPDATE deposits SET status = ?, reviewed_at = ? WHERE id = ?', [
+        decision,
+        nowDt,
+        depositId,
+      ]);
+
+      if (decision === 'approved') {
+        const userId = String(dep.user_id);
+        const planId = String(dep.plan_id);
+        const planName = String(dep.plan_name);
+        const amount = Number(dep.amount);
+
+        const [planRows] = await conn.query<RowDataPacket[]>(
+          'SELECT * FROM investment_plans WHERE id = ? LIMIT 1',
+          [planId]
+        );
+        const p = planRows[0];
+        const dailyProfit = p ? Number(p.daily_profit) : Math.max(1, Math.round(amount * 0.2));
+        const durationDays = p ? Number(p.duration_days) : 50;
+        const neverExpire = p ? Boolean(p.never_expire) : false;
+        const firstIncomeMode = p ? (p.first_income_mode === 'after_24h' ? 'after_24h' : 'instant') : 'instant';
+
+        const userPlanId = generateUuid();
+        const activatedAt = new Date();
+        const nextPayoutAt = new Date(
+          activatedAt.getTime() + (firstIncomeMode === 'after_24h' ? 24 * 3600 * 1000 : 0)
+        );
+        const expiresAt = neverExpire ? null : new Date(activatedAt.getTime() + durationDays * 24 * 3600 * 1000);
+
+        await conn.query(
+          `INSERT INTO user_plans (
+            id, user_id, plan_id, plan_name, invested_amount, daily_profit, never_expire,
+            first_income_mode, activated_at, next_payout_at, expires_at, total_cycles_paid,
+            status, activated_by_admin
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'active', 0)`,
+          [
+            userPlanId,
+            userId,
+            planId,
+            planName,
+            amount,
+            dailyProfit,
+            neverExpire ? 1 : 0,
+            firstIncomeMode,
+            toMysqlDatetime(activatedAt),
+            toMysqlDatetime(nextPayoutAt),
+            expiresAt ? toMysqlDatetime(expiresAt) : null,
+          ]
+        );
+
+        await conn.query('UPDATE users SET total_invested = total_invested + ? WHERE id = ?', [
+          amount,
+          userId,
+        ]);
+
+        await conn.query(
+          `INSERT INTO transactions (id, user_id, type, title, amount, meta, created_at)
+           VALUES (?, ?, 'deposit', ?, ?, ?, ?)`,
+          [
+            generateUuid(),
+            userId,
+            `Deposit Approved (${planName})`,
+            amount,
+            `${String(dep.method_name || 'Wallet')} · Plan Activated`,
+            nowDt,
+          ]
+        );
+      }
+
+      return { status: decision, alreadyReviewed: false };
+    });
+
+    res.json({ ok: true, ...result });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update deposit.' });
+    const code = (err as Error & { statusCode?: number }).statusCode || 500;
+    res.status(code).json({ error: err instanceof Error ? err.message : 'Failed to review deposit.' });
   }
 }
 
