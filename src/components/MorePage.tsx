@@ -220,7 +220,8 @@ export const MorePage: React.FC<MorePageProps> = ({
         tx.type !== 'signup_bonus' &&
         tx.type !== 'whatsapp_reward' &&
         tx.type !== 'proof_reward' &&
-        tx.type !== 'promo_reward'
+        tx.type !== 'promo_reward' &&
+        tx.type !== 'spin_reward'
       ) {
         return false;
       }
@@ -322,6 +323,8 @@ export const MorePage: React.FC<MorePageProps> = ({
           return 'Channel Bonus';
         case 'proof_reward':
           return 'Proof Bonus';
+        case 'spin_reward':
+          return '4D Lucky Spin';
         default:
           return 'Adjustment';
       }
@@ -1142,6 +1145,16 @@ export const MorePage: React.FC<MorePageProps> = ({
       accentTone: 'from-[#4A1C12]/80 via-[#2E0B56] to-[#180534] border-[#FDE68A]/55',
       accentGold: true,
       onClick: () => setCurrentSubpage('promo'),
+    },
+    {
+      id: 'spin' as unknown as MoreSubpage,
+      title: '4D Lucky Spin',
+      subtitle: 'Win instant PKR up to Rs. 5,000',
+      badge: '4D Wheel',
+      icon: 'promo',
+      accentTone: 'from-[#581C87]/85 via-[#2E0B56] to-[#180534] border-[#FDE047]/65',
+      accentGold: true,
+      onClick: () => onNavigate('spin'),
     },
     {
       id: 'support',

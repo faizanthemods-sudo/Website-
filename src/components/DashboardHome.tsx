@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AI_BACKGROUNDS } from '../lib/assets';
+import { AI_BACKGROUNDS, SPIN_ASSETS } from '../lib/assets';
 import { getCachedAssetSrc } from '../lib/assetCache';
+import { fetchSpinStatusApi } from '../lib/api';
 import { sanitizeUrl, uploadImageToImgBB } from '../lib/imgbb';
 import { generateId, getTeamDownline, getUnreadCountForUser } from '../lib/store';
 import type { AppDatabase, AppTab, ScreenPreferences, User, UserPlan } from '../types';
@@ -372,6 +373,21 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
   const [taskErr, setTaskErr] = useState('');
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [showNoticeModal, setShowNoticeModal] = useState(false);
+  const [remainingSpins, setRemainingSpins] = useState<number | null>(null);
+
+  const prevDiscountEnabledRef = useRef<boolean>(Boolean(db.settings.discountEnabled));
+
+  useEffect(() => {
+    let active = true;
+    void fetchSpinStatusApi().then((res) => {
+      if (active && res.ok && res.data) {
+        setRemainingSpins(res.data.remainingSpins);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [currentUser.id, db.userPlans.length, currentUser.totalInvested]);
 
   // Trigger Dashboard notification popup 0.50 seconds (500ms) after user lands on Dashboard
   useEffect(() => {
@@ -380,6 +396,19 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
     }, 500);
     return () => window.clearTimeout(timer);
   }, []);
+
+  // Also show offer popup right away if Admin activates Plan Discount while user is on Dashboard
+  useEffect(() => {
+    const isNowOn = Boolean(db.settings.discountEnabled);
+    if (isNowOn && !prevDiscountEnabledRef.current) {
+      const timer = window.setTimeout(() => {
+        setShowNoticeModal(true);
+      }, 350);
+      prevDiscountEnabledRef.current = isNowOn;
+      return () => window.clearTimeout(timer);
+    }
+    prevDiscountEnabledRef.current = isNowOn;
+  }, [db.settings.discountEnabled]);
 
   const isOfferTheme = Boolean(db.settings.discountEnabled);
   const discountPct = db.settings.discountPercent || 10;
@@ -884,6 +913,47 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
           ))}
         </div>
       </section>
+
+      {/* 3b. Royal 4D Lucky Spin Banner Card */}
+      <button
+        type="button"
+        onClick={() => onNavigate('spin')}
+        className={`w-full rounded-2xl border p-3.5 sm:p-4 flex items-center justify-between gap-3 text-left transition-all cursor-pointer shadow-lg hover:border-[#FDE047] active:scale-[0.99] ${
+          isOfferTheme
+            ? 'bg-gradient-to-r from-[#0A4234] via-[#062921] to-[#29091E] border-[#FDE047]/55'
+            : 'bg-gradient-to-r from-[#3A0C70] via-[#27074F] to-[#190436] border-[#FDE68A]/50'
+        }`}
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-12 h-12 rounded-2xl p-0.5 bg-gradient-to-br from-[#FEF08A] via-[#F59E0B] to-[#92400E] shrink-0 shadow-[0_0_16px_rgba(250,204,21,0.4)]">
+            <img
+              src={getCachedAssetSrc(SPIN_ASSETS.emblem)}
+              alt="4D Lucky Spin"
+              decoding="async"
+              className="w-full h-full rounded-[14px] object-cover"
+            />
+          </div>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="font-display font-extrabold text-sm sm:text-base text-[#FDE68A] truncate">
+                Royal 4D Lucky Spin
+              </span>
+              {remainingSpins !== null && remainingSpins > 0 && (
+                <span className="px-2 py-0.5 rounded-md bg-emerald-500 text-white text-[10px] font-black tabular-nums whitespace-nowrap">
+                  {remainingSpins} Ready
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] sm:text-xs text-purple-100/90 truncate mt-0.5">
+              Win instant PKR prizes up to Rs. 5,000 · Plan &amp; Team Rewards
+            </p>
+          </div>
+        </div>
+
+        <span className="px-3.5 py-2 rounded-xl royal-btn-gold text-xs font-extrabold whitespace-nowrap shrink-0 shadow-md">
+          Spin →
+        </span>
+      </button>
 
       {/* 4. Compact Active Plans & Next Income Timer */}
       <section className="royal-glow-panel rounded-2xl border border-[#FDE68A]/35 p-4 space-y-3">

@@ -149,6 +149,7 @@ export type TransactionType =
   | 'whatsapp_reward'
   | 'proof_reward'
   | 'promo_reward'
+  | 'spin_reward'
   | 'withdrawal'
   | 'admin_adjustment';
 
@@ -205,6 +206,7 @@ export interface PlatformSettings {
   teamLeader24hTarget: number;
   discountEnabled: boolean;
   discountPercent: number;
+  spinRewardAmount?: number;
   planListPosterUrl?: string;
   withdrawalRules: string[];
 }
@@ -239,4 +241,45 @@ export type AppTab =
   | 'withdraw'
   | 'support'
   | 'live_chat'
+  | 'spin'
   | 'admin';
+
+export interface SpinLogItem {
+  id: string;
+  rewardAmount: number;
+  landedIndex: number;
+  createdAt: string;
+}
+
+export interface SpinStatusResponse {
+  remainingSpins: number;
+  totalEarnedSpins: number;
+  usedSpins: number;
+  selfInvestmentsCount: number;
+  qualifiedL1Count: number;
+  nextL1Progress: number;
+  wheelSlices: number[];
+  history: SpinLogItem[];
+}
+
+export interface SpinPlayResponse extends SpinStatusResponse {
+  ok: boolean;
+  rewardAmount: number;
+  landedIndex: number;
+  newBalance: number;
+  spinLog: SpinLogItem;
+}
+
+export interface AdminSpinSummaryResponse {
+  totalSpinsPlayed: number;
+  totalSpinPayout: number;
+  spinRewardAmount: number;
+  recentSpins: {
+    id: string;
+    userId: string;
+    userName: string;
+    userPhone: string;
+    rewardAmount: number;
+    createdAt: string;
+  }[];
+}

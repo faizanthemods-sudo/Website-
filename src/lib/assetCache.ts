@@ -11,6 +11,7 @@ import {
   NAV_PNG_ICONS,
   OFFICIAL_LOGO_PATH,
   PROOFS_PNG_ICONS,
+  SPIN_ASSETS,
   TEAM_PNG_ICONS,
 } from './assets';
 
@@ -39,6 +40,7 @@ export function getAllPlatformAssetUrls(): string[] {
     ...Object.values(MORE_PNG_ICONS),
     ...Object.values(AI_BACKGROUNDS),
     ...Object.values(AI_THUMBNAILS),
+    ...Object.values(SPIN_ASSETS),
   ]);
   return Array.from(unique);
 }
@@ -138,6 +140,7 @@ function persistStaticAssetManifest(): void {
         DEFAULT_POSTER_IMAGE_PATH,
         ...Object.values(AI_BACKGROUNDS),
         ...Object.values(AI_THUMBNAILS),
+        ...Object.values(SPIN_ASSETS),
       ],
     };
     localStorage.setItem(STATIC_ASSETS_MANIFEST_KEY, JSON.stringify(manifest));

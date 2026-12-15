@@ -171,6 +171,7 @@ export async function ensureSchema(): Promise<void> {
       team_leader_24h_target DECIMAL(14,2) NOT NULL DEFAULT 5000.00,
       discount_enabled TINYINT(1) NOT NULL DEFAULT 0,
       discount_percent DECIMAL(5,2) NOT NULL DEFAULT 10.00,
+      spin_reward_amount DECIMAL(12,2) NOT NULL DEFAULT 5.00,
       plan_list_poster_url TEXT NULL,
       withdrawal_rules JSON NOT NULL,
       updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
@@ -361,6 +362,17 @@ export async function ensureSchema(): Promise<void> {
       KEY idx_uploads_user_created (user_id, created_at),
       CONSTRAINT fk_uploads_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+    `CREATE TABLE IF NOT EXISTS spin_logs (
+      id VARCHAR(64) NOT NULL,
+      user_id VARCHAR(64) NOT NULL,
+      reward_amount DECIMAL(12,2) NOT NULL DEFAULT 5.00,
+      landed_index INT NOT NULL DEFAULT 0,
+      created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+      PRIMARY KEY (id),
+      KEY idx_spin_logs_user_created (user_id, created_at),
+      CONSTRAINT fk_spin_logs_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
   ];
 
   for (const sql of statements) {
@@ -382,6 +394,19 @@ export async function ensureSchema(): Promise<void> {
   await ensureUserColumn('is_account_blocked', 'TINYINT(1) NOT NULL DEFAULT 0 AFTER is_team_leader');
   await ensureUserColumn('is_chat_blocked', 'TINYINT(1) NOT NULL DEFAULT 0 AFTER is_account_blocked');
   await ensureUserColumn('is_ai_chat_active', 'TINYINT(1) NOT NULL DEFAULT 1 AFTER is_chat_blocked');
+
+  const ensureSettingsColumn = async (columnName: string, definitionSql: string) => {
+    const [colRows] = await db.query<RowDataPacket[]>(
+      `SELECT COUNT(*) AS cnt
+       FROM INFORMATION_SCHEMA.COLUMNS
+       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'platform_settings' AND COLUMN_NAME = ?`,
+      [columnName]
+    );
+    if (Number(colRows[0]?.cnt ?? 0) === 0) {
+      await db.query(`ALTER TABLE platform_settings ADD COLUMN \`${columnName}\` ${definitionSql}`);
+    }
+  };
+  await ensureSettingsColumn('spin_reward_amount', 'DECIMAL(12,2) NOT NULL DEFAULT 5.00 AFTER discount_percent');
 
   // Ensure chat_messages.sender_role supports 'ai' alongside 'user' and 'admin'
   try {

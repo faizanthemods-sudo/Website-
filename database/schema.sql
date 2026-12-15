@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS `platform_settings` (
   `team_leader_24h_target` DECIMAL(14,2) NOT NULL DEFAULT 5000.00,
   `discount_enabled` TINYINT(1) NOT NULL DEFAULT 0,
   `discount_percent` DECIMAL(5,2) NOT NULL DEFAULT 10.00,
+  `spin_reward_amount` DECIMAL(12,2) NOT NULL DEFAULT 5.00,
   `plan_list_poster_url` TEXT NULL,
   `withdrawal_rules` JSON NOT NULL,
   `updated_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
@@ -252,6 +253,17 @@ CREATE TABLE IF NOT EXISTS `uploaded_images` (
   PRIMARY KEY (`id`),
   KEY `idx_uploads_user_created` (`user_id`, `created_at`),
   CONSTRAINT `fk_uploads_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `spin_logs` (
+  `id` VARCHAR(64) NOT NULL,
+  `user_id` VARCHAR(64) NOT NULL,
+  `reward_amount` DECIMAL(12,2) NOT NULL DEFAULT 5.00,
+  `landed_index` INT NOT NULL DEFAULT 0,
+  `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  KEY `idx_spin_logs_user_created` (`user_id`, `created_at`),
+  CONSTRAINT `fk_spin_logs_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 SET FOREIGN_KEY_CHECKS = 1;

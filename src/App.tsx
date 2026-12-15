@@ -17,6 +17,7 @@ import {
 } from './components/SupportAndChat';
 import { TeamPage } from './components/TeamPage';
 import { ToastViewport } from './components/ToastPortal';
+import { SpinWheelPage } from './components/SpinWheelPage';
 import { WithdrawPage } from './components/WithdrawPage';
 import {
   fetchCurrentSessionUser,
@@ -50,6 +51,7 @@ const VALID_TABS: readonly AppTab[] = [
   'withdraw',
   'support',
   'live_chat',
+  'spin',
   'admin',
 ];
 
@@ -283,22 +285,30 @@ export default function App() {
 
     void bootstrapSessionAndRemote();
 
-    const pollInterval = window.setInterval(async () => {
+    let lastSyncAt = Date.now();
+    const syncLatestNow = async (force = false) => {
+      if (!active) return;
+      if (!force && Date.now() - lastSyncAt < 2500) return;
+      lastSyncAt = Date.now();
       const curSession = loadSession();
       if (!curSession.authUserId) {
         const pub = await fetchPublicBootstrap();
         if (!active || !pub) return;
         setHasAdminAccount(pub.hasAdmin);
-        setDb((prev) => ({
-          ...prev,
-          plans: pub.plans,
-          paymentMethods: pub.paymentMethods,
-          settings: pub.settings,
-        }));
+        setDb((prev) => {
+          const merged: AppDatabase = {
+            ...prev,
+            plans: pub.plans,
+            paymentMethods: pub.paymentMethods,
+            settings: pub.settings,
+          };
+          syncSelectiveCaches(merged, null);
+          return merged;
+        });
         return;
       }
 
-      if (Date.now() - lastLocalMutationRef.current < 4000) {
+      if (Date.now() - lastLocalMutationRef.current < 3500) {
         return;
       }
       const remote = await hydrateDatabaseFromServer();
@@ -307,11 +317,26 @@ export default function App() {
       const { db: cleaned } = purgeExpiredRelayMessages(withIncomes);
       setDb(cleaned);
       syncSelectiveCaches(cleaned, curSession.authUserId);
-    }, 10000);
+    };
+
+    const pollInterval = window.setInterval(() => {
+      void syncLatestNow(true);
+    }, 6000);
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        void syncLatestNow(false);
+      }
+    };
+
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
 
     return () => {
       active = false;
       window.clearInterval(pollInterval);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
     };
   }, []);
 
@@ -699,6 +724,17 @@ export default function App() {
                       currentUser={activeUser}
                       screenPrefs={screenPrefs}
                       onNavigate={handleNavigate}
+                    />
+                  )}
+
+                  {activeTab === 'spin' && (
+                    <SpinWheelPage
+                      db={db}
+                      currentUser={activeUser}
+                      screenPrefs={screenPrefs}
+                      onUpdateDb={updateDb}
+                      onNavigate={handleNavigate}
+                      onBack={() => handleNavigate('home')}
                     />
                   )}
 

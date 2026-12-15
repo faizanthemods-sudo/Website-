@@ -68,3 +68,28 @@ export function playAdminReceiveSound(): void {
     { freq: 880, delay: 0.18, duration: 0.22, gain: 0.11, type: 'sine' },
   ]);
 }
+
+/**
+ * Tactile mechanical clapper tick when a spinning wheel peg passes the top needle.
+ */
+export function playSpinPegTickSound(intensity = 0.7): void {
+  const clamped = Math.max(0.25, Math.min(1, intensity));
+  playToneSequence([
+    { freq: 1120 + clamped * 260, delay: 0, duration: 0.028, gain: 0.045 * clamped, type: 'triangle' },
+    { freq: 340, delay: 0.005, duration: 0.032, gain: 0.03 * clamped, type: 'sine' },
+  ]);
+}
+
+/**
+ * Triumphant royal fanfare when the 4D Lucky Spin lands and credits cash.
+ */
+export function playSpinJackpotSound(): void {
+  playToneSequence([
+    { freq: 523.25, delay: 0, duration: 0.12, gain: 0.09, type: 'triangle' },
+    { freq: 659.25, delay: 0.08, duration: 0.12, gain: 0.09, type: 'triangle' },
+    { freq: 783.99, delay: 0.16, duration: 0.14, gain: 0.1, type: 'sine' },
+    { freq: 1046.5, delay: 0.25, duration: 0.32, gain: 0.12, type: 'triangle' },
+    { freq: 1318.5, delay: 0.36, duration: 0.4, gain: 0.1, type: 'sine' },
+  ]);
+}
+

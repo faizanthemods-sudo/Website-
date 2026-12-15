@@ -19,10 +19,12 @@ import {
   deletePromo,
   deleteProof,
   getAdminSettings,
+  getAdminSpinSummary,
   getAppState,
   getChatMessages,
   getHealth,
   getPublicBootstrap,
+  getSpinStatus,
   listAdminUsers,
   listDeposits,
   listPaymentMethods,
@@ -32,6 +34,7 @@ import {
   listWithdrawals,
   markChatThreadRead,
   moderateAdminUser,
+  playSpinWheel,
   postAppState,
   redeemPromoCode,
   reviewDeposit,
@@ -119,6 +122,11 @@ router.get('/promos', requireAuth, requireAdmin, listPromos);
 router.post('/promos', requireAuth, requireAdmin, createPromo);
 router.patch('/promos/:id/toggle', requireAuth, requireAdmin, togglePromo);
 router.delete('/promos/:id', requireAuth, requireAdmin, deletePromo);
+
+// 4D Lucky Spin
+router.get('/spin/status', requireAuth, getSpinStatus);
+router.post('/spin/play', requireAuth, playSpinWheel);
+router.get('/admin/spins', requireAuth, requireAdmin, getAdminSpinSummary);
 
 // Admin User Management & Settings
 router.get('/admin/users', requireAuth, requireAdmin, listAdminUsers);

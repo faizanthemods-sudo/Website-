@@ -21,6 +21,7 @@ import {
 import { playUserReceiveSound } from '../lib/sound';
 import type { AppDatabase, AppTab, ChatMessage, ScreenPreferences, User } from '../types';
 import {
+  ImageLightboxModal,
   MalikaLogoImage,
   MorePngIcon,
   ResilientImage,
@@ -726,33 +727,11 @@ export const LiveChatPage: React.FC<LiveChatPageProps> = ({
       }`}
     >
       {/* In-App Lightbox for Chat Screenshots */}
-      {lightboxImageUrl &&
-        typeof document !== 'undefined' &&
-        createPortal(
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Image preview"
-            onClick={() => setLightboxImageUrl(null)}
-            className="fixed inset-0 z-[9950] bg-black/90 backdrop-blur-sm flex items-center justify-center p-4"
-          >
-            <button
-              type="button"
-              onClick={() => setLightboxImageUrl(null)}
-              aria-label="Close image preview"
-              className="fixed top-4 right-4 w-11 h-11 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center cursor-pointer"
-            >
-              <RoyalSvg kind="close" className="w-5 h-5" />
-            </button>
-            <img
-              src={lightboxImageUrl}
-              alt="Chat attachment preview"
-              onClick={(e) => e.stopPropagation()}
-              className="max-h-[86vh] max-w-[94vw] rounded-2xl object-contain shadow-2xl border border-[#FDE68A]/40"
-            />
-          </div>,
-          document.body
-        )}
+      <ImageLightboxModal
+        imageUrl={lightboxImageUrl}
+        title="Chat Screenshot Preview"
+        onClose={() => setLightboxImageUrl(null)}
+      />
 
       {/* Sleek Messenger Header */}
       <header
@@ -782,11 +761,17 @@ export const LiveChatPage: React.FC<LiveChatPageProps> = ({
           </div>
 
           <div className="min-w-0">
-            <h1 className="font-display font-extrabold text-sm sm:text-base text-[#FDE68A] truncate leading-tight">
-              Malika Support
-            </h1>
+            <div className="flex items-center gap-2">
+              <h1 className="font-display font-extrabold text-sm sm:text-base text-[#FDE68A] truncate leading-tight">
+                Malika Support
+              </h1>
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/40 text-[10px] font-bold text-emerald-200 whitespace-nowrap shrink-0">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                Live
+              </span>
+            </div>
             <p className="text-[11px] sm:text-xs text-purple-100/80 truncate">
-              Direct VIP Help Desk · 24/7
+              Direct VIP Help Desk · Tap any photo to zoom
             </p>
           </div>
         </div>
@@ -924,20 +909,35 @@ export const LiveChatPage: React.FC<LiveChatPageProps> = ({
                           : 'bg-gradient-to-br from-[#2E0B5C] to-[#1D053D] border border-[#FDE68A]/45 text-white rounded-bl-sm'
                       }`}
                     >
-                      {m.imageUrl && (
-                        <button
-                          type="button"
-                          onClick={() => setLightboxImageUrl(sanitizeUrl(m.imageUrl))}
-                          className="block overflow-hidden rounded-xl border border-white/20 bg-black/30 cursor-pointer"
-                        >
-                          <ResilientImage
-                            src={sanitizeUrl(m.imageUrl)}
-                            alt="Chat attachment"
-                            fallbackLabel="Attachment"
-                            className="max-h-60 w-full object-contain rounded-xl"
-                          />
-                        </button>
-                      )}
+                      {m.imageUrl && (() => {
+                        const imgSrc = sanitizeUrl(m.imageUrl) || m.imageUrl.trim();
+                        if (!imgSrc) return null;
+                        return (
+                          <div
+                            role="button"
+                            tabIndex={0}
+                            aria-label="Open image in popup"
+                            onClick={() => setLightboxImageUrl(imgSrc)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                setLightboxImageUrl(imgSrc);
+                              }
+                            }}
+                            className="group relative block overflow-hidden rounded-xl border border-[#FDE68A]/35 hover:border-[#FDE68A]/85 bg-black/40 p-1 cursor-pointer transition-all"
+                          >
+                            <ResilientImage
+                              src={imgSrc}
+                              alt="Chat attachment"
+                              fallbackLabel="Tap to View Image"
+                              className="max-h-64 w-full object-contain rounded-lg"
+                            />
+                            <span className="pointer-events-none absolute bottom-2 right-2 px-2 py-0.5 rounded-lg bg-black/75 border border-[#FDE68A]/45 text-[10px] font-bold text-[#FDE68A] shadow-md group-hover:bg-[#1E073B]/95 transition-colors">
+                              🔍 View
+                            </span>
+                          </div>
+                        );
+                      })()}
                       {m.text && (
                         <p className="leading-relaxed break-words whitespace-pre-line font-medium">
                           {m.text}

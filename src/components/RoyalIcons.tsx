@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AI_ICONS,
@@ -1017,18 +1017,28 @@ export const ResilientImage: React.FC<ResilientImageProps> = ({
         </span>
         <span className="text-[11px] font-semibold text-[#FDE68A]">{fallbackLabel}</span>
         {safeSrc && (
-          <button
-            type="button"
+          <span
+            role="button"
+            tabIndex={0}
             onClick={(e) => {
               e.stopPropagation();
               setStatus('loading');
               setResolvedSrc(safeSrc);
               setRetryCount((c) => c + 1);
             }}
-            className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[10px] font-bold text-white cursor-pointer"
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                e.stopPropagation();
+                setStatus('loading');
+                setResolvedSrc(safeSrc);
+                setRetryCount((c) => c + 1);
+              }
+            }}
+            className="inline-block px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[10px] font-bold text-white cursor-pointer"
           >
             Tap to Retry
-          </button>
+          </span>
         )}
       </div>
     );
@@ -1124,5 +1134,112 @@ export const PlanListPosterModal: React.FC<PlanListPosterModalProps> = ({
     document.body
   );
 };
+
+interface ImageLightboxModalProps {
+  imageUrl: string | null;
+  title?: string;
+  onClose: () => void;
+}
+
+export const ImageLightboxModal: React.FC<ImageLightboxModalProps> = ({
+  imageUrl,
+  title = 'Image Preview',
+  onClose,
+}) => {
+  const [zoomed, setZoomed] = useState(false);
+
+  const safeUrl = imageUrl ? sanitizeUrl(imageUrl) || imageUrl.trim() : '';
+
+  useEffect(() => {
+    setZoomed(false);
+  }, [safeUrl]);
+
+  useEffect(() => {
+    if (!safeUrl || typeof window === 'undefined') return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [safeUrl, onClose]);
+
+  if (!safeUrl || typeof document === 'undefined') return null;
+
+  return createPortal(
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
+      onClick={onClose}
+      className="fixed inset-0 z-[9999] bg-black/90 backdrop-blur-md flex flex-col items-center justify-center p-3 sm:p-6"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-3xl max-h-[92vh] rounded-3xl bg-gradient-to-b from-[#230746] to-[#120325] border border-[#FDE68A]/45 shadow-[0_24px_70px_-10px_rgba(0,0,0,0.95)] overflow-hidden flex flex-col page-enter"
+      >
+        {/* Top Lightbox Control Bar */}
+        <div className="px-4 py-3 bg-[#180533]/95 border-b border-[#FDE68A]/25 flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="w-8 h-8 rounded-xl bg-[#FDE68A]/15 border border-[#FDE68A]/40 text-[#FDE68A] flex items-center justify-center text-sm shrink-0">
+              🖼️
+            </span>
+            <div className="min-w-0">
+              <p className="font-display font-bold text-sm text-[#FDE68A] truncate">{title}</p>
+              <p className="text-[11px] text-purple-200/75 truncate">
+                {zoomed ? 'Zoomed view · Tap image to reset' : 'Tap image to zoom in'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setZoomed((z) => !z)}
+              className="h-9 px-3 rounded-xl bg-white/10 hover:bg-white/20 border border-[#FDE68A]/30 text-xs font-bold text-white cursor-pointer transition-colors whitespace-nowrap"
+            >
+              {zoomed ? 'Fit' : 'Zoom'}
+            </button>
+            <a
+              href={safeUrl}
+              download="malika-chat-image.jpg"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="h-9 px-3 rounded-xl royal-btn-gold text-xs font-extrabold flex items-center justify-center cursor-pointer whitespace-nowrap"
+            >
+              Save
+            </a>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close image preview"
+              className="w-10 h-10 rounded-full bg-white/15 hover:bg-rose-500/80 border border-white/25 text-white font-bold flex items-center justify-center cursor-pointer transition-colors"
+            >
+              <RoyalSvg kind="close" className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Scrollable Image Stage */}
+        <div className="flex-1 min-h-0 overflow-auto p-3 sm:p-5 bg-[#0C021A]/90 flex items-center justify-center">
+          <ResilientImage
+            src={safeUrl}
+            alt={title}
+            fallbackLabel="Image Preview Unavailable"
+            onClick={() => setZoomed((z) => !z)}
+            className={`rounded-2xl border border-[#FDE68A]/35 shadow-2xl transition-transform duration-200 select-none ${
+              zoomed
+                ? 'max-w-none w-auto max-h-none scale-125 sm:scale-150 origin-center cursor-zoom-out'
+                : 'max-h-[72vh] max-w-full object-contain cursor-zoom-in'
+            }`}
+          />
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+};
+
 
 

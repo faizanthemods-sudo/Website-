@@ -237,8 +237,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   };
 
   return (
-    <div className="min-h-screen relative flex flex-col items-center px-3.5 sm:px-6 py-4 sm:py-6 gap-4 sm:gap-5 overflow-x-hidden">
-      <AnimatedRoyalBackdrop preferences={screenPrefs} />
+    <div
+      className={`min-h-screen relative flex flex-col items-center px-3.5 sm:px-6 py-4 sm:py-6 gap-4 sm:gap-5 overflow-x-hidden ${
+        db.settings.discountEnabled ? 'offer-festive-theme' : ''
+      }`}
+    >
+      <AnimatedRoyalBackdrop
+        preferences={screenPrefs}
+        discountEnabled={Boolean(db.settings.discountEnabled)}
+      />
 
       {/* =====================================================================
        * 1. Compact First Intro Section (Short, Clean & Pakistani-Themed)
@@ -265,6 +272,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     Malika Project
                   </h1>
                   <PakistanFlagIcon className="w-5 h-3.5" />
+                  {db.settings.discountEnabled && (
+                    <span className="px-2 py-0.5 rounded-md bg-rose-600/90 border border-[#FDE047]/65 text-[10px] font-black text-[#FEF08A] whitespace-nowrap">
+                      🎉 {db.settings.discountPercent || 10}% OFF
+                    </span>
+                  )}
                 </div>
                 <p className="font-urdu text-xs sm:text-sm text-emerald-100/95 truncate" dir="rtl">
                   ملیکا پروجیکٹ — پاکستان کا شاہی سرمایہ کاری پلیٹ فارم

@@ -70,3 +70,9 @@ export const AI_THUMBNAILS = {
   more: '/src/assets/images/thumb_more_command_1796991303749.jpg',
   support: '/src/assets/images/thumb_support_vip_1796991304658.jpg',
 } as const;
+
+export const SPIN_ASSETS = {
+  podium: '/assets/spin/spin_vault_podium.jpg',
+  emblem: '/assets/spin/spin_wheel_emblem.jpg',
+} as const;
+

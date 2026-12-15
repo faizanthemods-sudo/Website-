@@ -1,5 +1,5 @@
 import type { Request, Response } from 'express';
-import type { RowDataPacket } from 'mysql2/promise';
+import type { Pool, PoolConnection, RowDataPacket } from 'mysql2/promise';
 import {
   checkDatabaseConnection,
   ensureSchema,
@@ -12,6 +12,7 @@ import {
 } from '../config/db';
 import type { AuthenticatedRequest } from '../middleware/auth';
 import {
+  buildSpinWheelSlices,
   getPublicBootstrapData,
   getScopedStateForUser,
   mapChatRow,
@@ -31,6 +32,7 @@ export async function getHealth(_req: Request, res: Response): Promise<void> {
 }
 
 export async function getPublicBootstrap(_req: Request, res: Response): Promise<void> {
+  res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
   try {
     const data = await getPublicBootstrapData();
     res.json(data);
@@ -42,6 +44,7 @@ export async function getPublicBootstrap(_req: Request, res: Response): Promise<
 }
 
 export async function getAppState(req: AuthenticatedRequest, res: Response): Promise<void> {
+  res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
   if (!req.authUser) {
     res.status(401).json({ error: 'Authentication required.' });
     return;
@@ -967,7 +970,7 @@ export async function getAdminSettings(_req: AuthenticatedRequest, res: Response
     const [rows] = await getDbPool().query<RowDataPacket[]>(
       'SELECT * FROM platform_settings WHERE id = 1 LIMIT 1'
     );
-    res.json({ settings: mapSettingsRow(rows[0]) });
+    res.json({ settings: mapSettingsRow(rows[0], true) });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load settings.' });
   }
@@ -977,6 +980,10 @@ export async function updateAdminSettings(req: AuthenticatedRequest, res: Respon
   const s = req.body || {};
   try {
     await ensureSchema();
+    const spinRewardVal =
+      s.spinRewardAmount !== undefined && Number.isFinite(Number(s.spinRewardAmount))
+        ? Math.max(1, Math.round(Number(s.spinRewardAmount)))
+        : null;
     await getDbPool().query(
       `UPDATE platform_settings SET
         platform_name = COALESCE(?, platform_name),
@@ -996,6 +1003,7 @@ export async function updateAdminSettings(req: AuthenticatedRequest, res: Respon
         team_leader_24h_target = COALESCE(?, team_leader_24h_target),
         discount_enabled = COALESCE(?, discount_enabled),
         discount_percent = COALESCE(?, discount_percent),
+        spin_reward_amount = COALESCE(?, spin_reward_amount),
         plan_list_poster_url = COALESCE(?, plan_list_poster_url),
         withdrawal_rules = COALESCE(?, withdrawal_rules)
        WHERE id = 1`,
@@ -1021,6 +1029,7 @@ export async function updateAdminSettings(req: AuthenticatedRequest, res: Respon
         s.teamLeader24hTarget !== undefined ? Number(s.teamLeader24hTarget) : null,
         s.discountEnabled !== undefined ? (s.discountEnabled ? 1 : 0) : null,
         s.discountPercent !== undefined ? Number(s.discountPercent) : null,
+        spinRewardVal,
         s.planListPosterUrl !== undefined ? String(s.planListPosterUrl) : null,
         Array.isArray(s.withdrawalRules) ? JSON.stringify(s.withdrawalRules) : null,
       ]
@@ -1028,5 +1037,232 @@ export async function updateAdminSettings(req: AuthenticatedRequest, res: Respon
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update settings.' });
+  }
+}
+
+// ============================================================================
+// 4D Lucky Spin Controllers
+// ============================================================================
+
+async function computeUserSpinMetrics(
+  conn: Pool | PoolConnection,
+  userId: string,
+  referralCode: string
+) {
+  const [[selfPlanRows], [l1Rows], [usedRows]] = await Promise.all([
+    conn.query<RowDataPacket[]>(
+      'SELECT COUNT(*) AS cnt FROM user_plans WHERE user_id = ?',
+      [userId]
+    ),
+    conn.query<RowDataPacket[]>(
+      `SELECT COUNT(*) AS cnt
+       FROM users u
+       WHERE u.id <> ?
+         AND UPPER(TRIM(COALESCE(u.referred_by_code, ''))) = UPPER(TRIM(?))
+         AND (
+           u.total_invested > 0
+           OR EXISTS (SELECT 1 FROM user_plans up WHERE up.user_id = u.id)
+         )`,
+      [userId, referralCode]
+    ),
+    conn.query<RowDataPacket[]>(
+      'SELECT COUNT(*) AS cnt FROM spin_logs WHERE user_id = ?',
+      [userId]
+    ),
+  ]);
+
+  const selfInvestmentsCount = Number(selfPlanRows[0]?.cnt ?? 0);
+  const qualifiedL1Count = Number(l1Rows[0]?.cnt ?? 0);
+  const usedSpins = Number(usedRows[0]?.cnt ?? 0);
+  const totalEarnedSpins = selfInvestmentsCount + Math.floor(qualifiedL1Count / 2);
+  const remainingSpins = Math.max(0, totalEarnedSpins - usedSpins);
+  const nextL1Progress = qualifiedL1Count % 2;
+
+  return {
+    selfInvestmentsCount,
+    qualifiedL1Count,
+    usedSpins,
+    totalEarnedSpins,
+    remainingSpins,
+    nextL1Progress,
+  };
+}
+
+export async function getSpinStatus(req: AuthenticatedRequest, res: Response): Promise<void> {
+  res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  if (!req.authUser) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+
+  try {
+    await ensureSchema();
+    const pool = getDbPool();
+    const [metrics, [settingsRows], [historyRows]] = await Promise.all([
+      computeUserSpinMetrics(pool, req.authUser.id, req.authUser.referralCode),
+      pool.query<RowDataPacket[]>('SELECT spin_reward_amount FROM platform_settings WHERE id = 1 LIMIT 1'),
+      pool.query<RowDataPacket[]>(
+        'SELECT id, reward_amount, landed_index, created_at FROM spin_logs WHERE user_id = ? ORDER BY created_at DESC LIMIT 30',
+        [req.authUser.id]
+      ),
+    ]);
+
+    const configuredReward = Math.max(1, Math.round(Number(settingsRows[0]?.spin_reward_amount ?? 5)));
+    const wheelSlices = buildSpinWheelSlices(configuredReward);
+
+    res.json({
+      ...metrics,
+      wheelSlices,
+      history: historyRows.map((r) => ({
+        id: String(r.id),
+        rewardAmount: Number(r.reward_amount),
+        landedIndex: Number(r.landed_index ?? 0),
+        createdAt: toIsoString(r.created_at),
+      })),
+    });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to load Lucky Spin status.',
+    });
+  }
+}
+
+export async function playSpinWheel(req: AuthenticatedRequest, res: Response): Promise<void> {
+  if (!req.authUser) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+
+  const uid = req.authUser.id;
+  try {
+    const result = await withTransaction(async (conn) => {
+      const [userRows] = await conn.query<RowDataPacket[]>(
+        'SELECT id, referral_code, balance FROM users WHERE id = ? FOR UPDATE',
+        [uid]
+      );
+      if (!userRows.length) {
+        const err = new Error('User account not found.');
+        (err as Error & { statusCode?: number }).statusCode = 404;
+        throw err;
+      }
+
+      const referralCode = String(userRows[0].referral_code || req.authUser!.referralCode);
+      const metrics = await computeUserSpinMetrics(conn, uid, referralCode);
+
+      if (metrics.remainingSpins <= 0) {
+        const err = new Error(
+          'No spins remaining. Earn +1 spin for every plan investment or every 2 invested Level-1 referrals.'
+        );
+        (err as Error & { statusCode?: number }).statusCode = 400;
+        throw err;
+      }
+
+      const [settingsRows] = await conn.query<RowDataPacket[]>(
+        'SELECT spin_reward_amount FROM platform_settings WHERE id = 1 LIMIT 1'
+      );
+      const rewardAmount = Math.max(1, Math.round(Number(settingsRows[0]?.spin_reward_amount ?? 5)));
+      const wheelSlices = buildSpinWheelSlices(rewardAmount);
+      const landedIndex = Math.max(0, wheelSlices.indexOf(rewardAmount));
+
+      const nowDate = new Date();
+      const nowDt = toMysqlDatetime(nowDate);
+      const spinId = generateUuid();
+
+      await conn.query(
+        'INSERT INTO spin_logs (id, user_id, reward_amount, landed_index, created_at) VALUES (?, ?, ?, ?, ?)',
+        [spinId, uid, rewardAmount, landedIndex, nowDt]
+      );
+
+      await conn.query(
+        'UPDATE users SET balance = balance + ?, total_earned = total_earned + ?, task_reward_earned = task_reward_earned + ? WHERE id = ?',
+        [rewardAmount, rewardAmount, rewardAmount, uid]
+      );
+
+      await conn.query(
+        `INSERT INTO transactions (id, user_id, type, title, amount, meta, created_at)
+         VALUES (?, ?, 'spin_reward', 'Royal 4D Spin Reward', ?, 'Lucky Spin Prize Credited', ?)`,
+        [generateUuid(), uid, rewardAmount, nowDt]
+      );
+
+      const [[updatedUserRows], [historyRows]] = await Promise.all([
+        conn.query<RowDataPacket[]>('SELECT balance FROM users WHERE id = ? LIMIT 1', [uid]),
+        conn.query<RowDataPacket[]>(
+          'SELECT id, reward_amount, landed_index, created_at FROM spin_logs WHERE user_id = ? ORDER BY created_at DESC LIMIT 30',
+          [uid]
+        ),
+      ]);
+
+      return {
+        ok: true,
+        rewardAmount,
+        landedIndex,
+        wheelSlices,
+        remainingSpins: Math.max(0, metrics.remainingSpins - 1),
+        totalEarnedSpins: metrics.totalEarnedSpins,
+        usedSpins: metrics.usedSpins + 1,
+        selfInvestmentsCount: metrics.selfInvestmentsCount,
+        qualifiedL1Count: metrics.qualifiedL1Count,
+        nextL1Progress: metrics.nextL1Progress,
+        newBalance: Number(updatedUserRows[0]?.balance ?? 0),
+        spinLog: {
+          id: spinId,
+          rewardAmount,
+          landedIndex,
+          createdAt: nowDate.toISOString(),
+        },
+        history: historyRows.map((r) => ({
+          id: String(r.id),
+          rewardAmount: Number(r.reward_amount),
+          landedIndex: Number(r.landed_index ?? 0),
+          createdAt: toIsoString(r.created_at),
+        })),
+      };
+    });
+
+    res.json(result);
+  } catch (err) {
+    const code = (err as Error & { statusCode?: number }).statusCode || 500;
+    res.status(code).json({
+      error: err instanceof Error ? err.message : 'Unable to spin right now.',
+    });
+  }
+}
+
+export async function getAdminSpinSummary(_req: AuthenticatedRequest, res: Response): Promise<void> {
+  res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  try {
+    await ensureSchema();
+    const pool = getDbPool();
+    const [[aggRows], [settingsRows], [recentRows]] = await Promise.all([
+      pool.query<RowDataPacket[]>(
+        'SELECT COUNT(*) AS totalSpins, COALESCE(SUM(reward_amount), 0) AS totalPaid FROM spin_logs'
+      ),
+      pool.query<RowDataPacket[]>('SELECT spin_reward_amount FROM platform_settings WHERE id = 1 LIMIT 1'),
+      pool.query<RowDataPacket[]>(
+        `SELECT sl.id, sl.user_id, sl.reward_amount, sl.created_at, u.name AS user_name, u.phone AS user_phone
+         FROM spin_logs sl
+         LEFT JOIN users u ON u.id = sl.user_id
+         ORDER BY sl.created_at DESC
+         LIMIT 50`
+      ),
+    ]);
+
+    res.json({
+      totalSpinsPlayed: Number(aggRows[0]?.totalSpins ?? 0),
+      totalSpinPayout: Number(aggRows[0]?.totalPaid ?? 0),
+      spinRewardAmount: Math.max(1, Math.round(Number(settingsRows[0]?.spin_reward_amount ?? 5))),
+      recentSpins: recentRows.map((r) => ({
+        id: String(r.id),
+        userId: String(r.user_id),
+        userName: String(r.user_name || 'User'),
+        userPhone: String(r.user_phone || ''),
+        rewardAmount: Number(r.reward_amount),
+        createdAt: toIsoString(r.created_at),
+      })),
+    });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to load spin summary.',
+    });
   }
 }

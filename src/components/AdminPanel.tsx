@@ -25,6 +25,7 @@ import {
   createPromoApi,
   deletePromoApi,
   deleteProofFromApi,
+  fetchAdminSpinSummaryApi,
   fetchAllAdminChatMessages,
   fetchThreadChatMessages,
   getBackendDiagnostics,
@@ -34,9 +35,11 @@ import {
   reviewWhatsappTaskApi,
   sendChatMessageDirectly,
   togglePromoApi,
+  updateAdminSettingsApi,
 } from '../lib/api';
 import { playAdminReceiveSound } from '../lib/sound';
 import type {
+  AdminSpinSummaryResponse,
   AppDatabase,
   ChatMessage,
   FirstIncomeMode,
@@ -48,6 +51,7 @@ import type {
 } from '../types';
 import {
   DEFAULT_PLAN_POSTER_URL,
+  ImageLightboxModal,
   MalikaLogoImage,
   PaymentMethodBrandIcon,
   ResilientImage,
@@ -72,6 +76,7 @@ type AdminSection =
   | 'plans'
   | 'active_plans'
   | 'promos'
+  | 'spin'
   | 'methods'
   | 'users'
   | 'chat'
@@ -201,6 +206,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [moderatingUserId, setModeratingUserId] = useState<string | null>(null);
   const [reviewingTaskId, setReviewingTaskId] = useState<string | null>(null);
   const [reviewingProofId, setReviewingProofId] = useState<string | null>(null);
+  const [savingDiscount, setSavingDiscount] = useState(false);
+  const [spinSummary, setSpinSummary] = useState<AdminSpinSummaryResponse | null>(null);
+  const [loadingSpinSummary, setLoadingSpinSummary] = useState(false);
+  const [spinRewardInput, setSpinRewardInput] = useState<string>(
+    String(db.settings.spinRewardAmount ?? 5)
+  );
+  const [savingSpinReward, setSavingSpinReward] = useState(false);
   const lastAdminReadSyncKeyRef = useRef<string>('');
   const adminChatScrollRef = useRef<HTMLDivElement | null>(null);
   const isAdminNearBottomRef = useRef<boolean>(true);
@@ -212,7 +224,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setSettingsForm(db.settings);
     setRulesText(db.settings.withdrawalRules.join('\n'));
     setPosterUrlInput(db.settings.planListPosterUrl || DEFAULT_PLAN_POSTER_URL);
+    if (db.settings.spinRewardAmount !== undefined) {
+      setSpinRewardInput(String(db.settings.spinRewardAmount));
+    }
   }, [db.settings]);
+
+  const loadAdminSpinSummary = async () => {
+    setLoadingSpinSummary(true);
+    const res = await fetchAdminSpinSummaryApi();
+    setLoadingSpinSummary(false);
+    if (res.ok && res.data) {
+      setSpinSummary(res.data);
+      setSpinRewardInput(String(res.data.spinRewardAmount));
+    }
+  };
+
+  useEffect(() => {
+    if (section === 'spin') {
+      void loadAdminSpinSummary();
+    }
+  }, [section]);
 
   const diagnostics = getBackendDiagnostics();
   const pendingDeposits = db.deposits.filter((d) => d.status === 'pending');
@@ -933,19 +964,120 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  const handleSaveSettings = (e: React.FormEvent) => {
+  const handleToggleDiscount = async () => {
+    if (savingDiscount) return;
+    const nextEnabled = !Boolean(db.settings.discountEnabled);
+    const pct = Math.min(90, Math.max(1, Number(db.settings.discountPercent || 10)));
+    setSavingDiscount(true);
+    try {
+      const res = await updateAdminSettingsApi({
+        discountEnabled: nextEnabled,
+        discountPercent: pct,
+      });
+      if (!res.ok) {
+        showToast({
+          type: 'error',
+          title: 'Update Failed',
+          message: res.error || 'Could not save discount status to database.',
+        });
+        return;
+      }
+      onUpdateDb({
+        ...db,
+        settings: {
+          ...db.settings,
+          discountEnabled: nextEnabled,
+          discountPercent: pct,
+        },
+      });
+      flashNotice(
+        nextEnabled
+          ? `Festival Discount (${pct}% OFF) is now LIVE for all users!`
+          : 'Discount turned off for all users.'
+      );
+    } finally {
+      setSavingDiscount(false);
+    }
+  };
+
+  const handleSaveDiscountPercent = async (nextPctRaw: number) => {
+    const pct = Math.min(90, Math.max(1, Math.round(nextPctRaw || 10)));
+    setSavingDiscount(true);
+    try {
+      const res = await updateAdminSettingsApi({
+        discountEnabled: Boolean(db.settings.discountEnabled),
+        discountPercent: pct,
+      });
+      if (!res.ok) {
+        showToast({
+          type: 'error',
+          title: 'Save Failed',
+          message: res.error || 'Could not save discount percentage.',
+        });
+        return;
+      }
+      onUpdateDb({
+        ...db,
+        settings: { ...db.settings, discountPercent: pct },
+      });
+      flashNotice(`Updated plan discount to ${pct}% for all users.`);
+    } finally {
+      setSavingDiscount(false);
+    }
+  };
+
+  const handleSaveSpinReward = async (nextValRaw: number) => {
+    if (savingSpinReward) return;
+    const rewardAmount = Math.max(1, Math.min(50000, Math.round(nextValRaw || 5)));
+    setSavingSpinReward(true);
+    try {
+      const res = await updateAdminSettingsApi({ spinRewardAmount: rewardAmount });
+      if (!res.ok) {
+        showToast({
+          type: 'error',
+          title: 'Save Failed',
+          message: res.error || 'Could not update Lucky Spin prize amount.',
+        });
+        return;
+      }
+      setSpinRewardInput(String(rewardAmount));
+      setSettingsForm((prev) => ({ ...prev, spinRewardAmount: rewardAmount }));
+      onUpdateDb({
+        ...db,
+        settings: { ...db.settings, spinRewardAmount: rewardAmount },
+      });
+      setSpinSummary((prev) => (prev ? { ...prev, spinRewardAmount: rewardAmount } : prev));
+      flashNotice(`4D Lucky Spin winning prize set to Rs. ${rewardAmount.toLocaleString()}.`);
+    } finally {
+      setSavingSpinReward(false);
+    }
+  };
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanedRules = rulesText
       .split('\n')
       .map((r) => r.trim())
       .filter(Boolean);
 
+    const nextSettings: PlatformSettings = {
+      ...settingsForm,
+      withdrawalRules: cleanedRules,
+    };
+
+    const res = await updateAdminSettingsApi(nextSettings);
+    if (!res.ok) {
+      showToast({
+        type: 'error',
+        title: 'Save Failed',
+        message: res.error || 'Could not persist platform settings to MySQL.',
+      });
+      return;
+    }
+
     onUpdateDb({
       ...db,
-      settings: {
-        ...settingsForm,
-        withdrawalRules: cleanedRules,
-      },
+      settings: nextSettings,
     });
     flashNotice('Platform settings saved across Malika Project.');
   };
@@ -1192,6 +1324,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       badge: db.userPlans.filter((p) => p.isLeaderPlan && p.status === 'active').length,
     },
     { id: 'promos', label: 'Promo Codes', badge: promoCodes.length },
+    { id: 'spin', label: '4D Lucky Spin' },
     { id: 'methods', label: 'Payment Methods' },
     { id: 'users', label: 'Users', badge: nonAdminUsers.length },
     { id: 'chat', label: 'Live Chat', badge: unreadChatCount },
@@ -1952,31 +2085,29 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
               <div className="flex items-center gap-3">
                 <span className="text-xs font-bold text-[#FDE68A]">
-                  {db.settings.discountEnabled ? 'Discount Active 🎉' : 'Discount Normal'}
+                  {db.settings.discountEnabled ? 'Live for All Users 🎉' : 'Standard Theme'}
                 </span>
                 <button
                   type="button"
-                  onClick={() => {
-                    const nextEnabled = !db.settings.discountEnabled;
-                    onUpdateDb({
-                      ...db,
-                      settings: { ...db.settings, discountEnabled: nextEnabled },
-                    });
-                    flashNotice(nextEnabled ? 'Festival Discount activated site-wide!' : 'Discount turned off.');
-                  }}
-                  className={`px-5 py-2.5 rounded-xl font-bold text-xs cursor-pointer transition-all ${
+                  disabled={savingDiscount}
+                  onClick={() => void handleToggleDiscount()}
+                  className={`px-5 py-2.5 rounded-xl font-bold text-xs cursor-pointer transition-all disabled:opacity-60 whitespace-nowrap ${
                     db.settings.discountEnabled
                       ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-[0_0_15px_rgba(16,185,129,0.5)]'
                       : 'bg-white/10 hover:bg-white/20 text-purple-200 border border-[#FDE68A]/30'
                   }`}
                 >
-                  {db.settings.discountEnabled ? 'TURN OFF DISCOUNT' : 'TURN ON DISCOUNT'}
+                  {savingDiscount
+                    ? 'Updating...'
+                    : db.settings.discountEnabled
+                    ? 'TURN OFF DISCOUNT'
+                    : 'TURN ON DISCOUNT'}
                 </button>
               </div>
             </div>
 
             {db.settings.discountEnabled && (
-              <div className="pt-3 border-t border-[#FDE68A]/20 flex items-center gap-4">
+              <div className="pt-3 border-t border-[#FDE68A]/20 flex flex-wrap items-center gap-3">
                 <label className="text-xs font-semibold text-[#FDE68A]">
                   Discount Percentage (%):
                 </label>
@@ -1984,18 +2115,23 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   type="number"
                   min={1}
                   max={90}
-                  value={db.settings.discountPercent || 10}
+                  value={settingsForm.discountPercent || 10}
                   onChange={(e) => {
                     const val = Number(e.target.value);
-                    onUpdateDb({
-                      ...db,
-                      settings: { ...db.settings, discountPercent: val },
-                    });
+                    setSettingsForm((prev) => ({ ...prev, discountPercent: val }));
                   }}
-                  className="w-28 h-10 px-3 rounded-xl royal-gaming-input font-mono text-sm text-[#FDE68A] font-bold"
+                  className="w-24 h-10 px-3 rounded-xl royal-gaming-input font-mono text-sm text-[#FDE68A] font-bold"
                 />
+                <button
+                  type="button"
+                  disabled={savingDiscount}
+                  onClick={() => void handleSaveDiscountPercent(settingsForm.discountPercent || 10)}
+                  className="h-10 px-4 rounded-xl royal-btn-gold text-xs font-extrabold cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                >
+                  Apply % to All Users
+                </button>
                 <span className="text-xs text-purple-300">
-                  All plan prices discounted by {db.settings.discountPercent || 10}% site-wide.
+                  Active across site: {db.settings.discountPercent || 10}% OFF all plans.
                 </span>
               </div>
             )}
@@ -3630,22 +3766,35 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                       : 'bg-[#2B0C59]/95 border border-[#FDE68A]/45 text-white rounded-bl-sm'
                                   }`}
                                 >
-                                  {m.imageUrl && (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setPreviewLightboxUrl(sanitizeUrl(m.imageUrl))
-                                      }
-                                      className="block cursor-pointer"
-                                    >
-                                      <ResilientImage
-                                        src={sanitizeUrl(m.imageUrl)}
-                                        alt="Attachment"
-                                        fallbackLabel="Chat Image"
-                                        className="max-h-56 rounded-xl object-contain"
-                                      />
-                                    </button>
-                                  )}
+                                  {m.imageUrl && (() => {
+                                    const imgSrc = sanitizeUrl(m.imageUrl) || m.imageUrl.trim();
+                                    if (!imgSrc) return null;
+                                    return (
+                                      <div
+                                        role="button"
+                                        tabIndex={0}
+                                        aria-label="Open chat screenshot in popup"
+                                        onClick={() => setPreviewLightboxUrl(imgSrc)}
+                                        onKeyDown={(e) => {
+                                          if (e.key === 'Enter' || e.key === ' ') {
+                                            e.preventDefault();
+                                            setPreviewLightboxUrl(imgSrc);
+                                          }
+                                        }}
+                                        className="group relative block overflow-hidden rounded-xl border border-[#FDE68A]/35 hover:border-[#FDE68A]/85 bg-black/40 p-1 cursor-pointer transition-all"
+                                      >
+                                        <ResilientImage
+                                          src={imgSrc}
+                                          alt="Attachment"
+                                          fallbackLabel="Tap to View Image"
+                                          className="max-h-60 rounded-lg object-contain"
+                                        />
+                                        <span className="pointer-events-none absolute bottom-2 right-2 px-2 py-0.5 rounded-lg bg-black/75 border border-[#FDE68A]/45 text-[10px] font-bold text-[#FDE68A] shadow-md group-hover:bg-[#1E073B]/95 transition-colors">
+                                          🔍 View
+                                        </span>
+                                      </div>
+                                    );
+                                  })()}
                                   {m.text && (
                                     <p className="break-words whitespace-pre-line">{m.text}</p>
                                   )}
@@ -3748,6 +3897,138 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       })()}
 
       {/* 10. SETTINGS & MEDIA HOSTING KEY */}
+      {section === 'spin' && (
+        <div className="space-y-4">
+          <div className="royal-glass-card rounded-3xl p-5 sm:p-6 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display font-bold text-lg text-[#FDE68A]">
+                  4D Lucky Spin Control &amp; Winning Prize
+                </h2>
+                <p className="text-xs text-purple-200/85 mt-0.5">
+                  Wheel displays Rs. 5 – Rs. 5,000 slices to users. Set the exact winning prize below (default Rs. 5, hidden from users).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadAdminSpinSummary()}
+                className="px-3.5 py-2 rounded-xl royal-btn-glow text-xs font-bold cursor-pointer shrink-0 self-start sm:self-auto"
+              >
+                {loadingSpinSummary ? 'Refreshing...' : 'Refresh Logs'}
+              </button>
+            </div>
+
+            {/* 3 KPI Summary Cards */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="rounded-2xl bg-[#130326] border border-[#FDE68A]/45 p-4">
+                <p className="text-[11px] text-purple-200/80">Active Winning Prize</p>
+                <p className="font-mono font-extrabold text-2xl text-[#FDE68A] tabular-nums mt-1">
+                  Rs. {(spinSummary?.spinRewardAmount ?? settingsForm.spinRewardAmount ?? 5).toLocaleString()}
+                </p>
+              </div>
+              <div className="rounded-2xl bg-[#130326] border border-emerald-400/35 p-4">
+                <p className="text-[11px] text-purple-200/80">Total Spins Played</p>
+                <p className="font-mono font-extrabold text-2xl text-white tabular-nums mt-1">
+                  {(spinSummary?.totalSpinsPlayed ?? 0).toLocaleString()}
+                </p>
+              </div>
+              <div className="rounded-2xl bg-[#130326] border border-emerald-400/35 p-4">
+                <p className="text-[11px] text-purple-200/80">Total Spin Payout</p>
+                <p className="font-mono font-extrabold text-2xl text-emerald-300 tabular-nums mt-1">
+                  Rs. {(spinSummary?.totalSpinPayout ?? 0).toLocaleString()}
+                </p>
+              </div>
+            </div>
+
+            {/* Configure Active Winning Reward */}
+            <div className="rounded-2xl bg-[#140328] border border-[#FDE68A]/35 p-4 space-y-3">
+              <p className="text-xs font-bold text-[#FDE68A]">
+                Quick Select or Custom Spin Winning Amount (PKR)
+              </p>
+
+              <div className="flex flex-wrap gap-2">
+                {[5, 50, 150, 500, 1000, 2000, 3500, 5000].map((amt) => {
+                  const isCurrent =
+                    Number(spinRewardInput) === amt &&
+                    Number(spinSummary?.spinRewardAmount ?? settingsForm.spinRewardAmount ?? 5) === amt;
+                  return (
+                    <button
+                      key={amt}
+                      type="button"
+                      disabled={savingSpinReward}
+                      onClick={() => void handleSaveSpinReward(amt)}
+                      className={`px-3 py-2 rounded-xl font-mono text-xs font-extrabold cursor-pointer transition-all ${
+                        isCurrent
+                          ? 'royal-btn-gold text-[#1B0738] shadow-md'
+                          : 'bg-[#210742] hover:bg-[#330C63] border border-[#FDE68A]/30 text-white'
+                      }`}
+                    >
+                      Rs. {amt.toLocaleString()}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+                <input
+                  type="number"
+                  min={1}
+                  max={50000}
+                  value={spinRewardInput}
+                  onChange={(e) => setSpinRewardInput(e.target.value)}
+                  placeholder="Enter winning amount (e.g. 5)"
+                  className="flex-1 h-11 px-3.5 rounded-xl royal-gaming-input font-mono text-sm"
+                />
+                <button
+                  type="button"
+                  disabled={savingSpinReward}
+                  onClick={() => void handleSaveSpinReward(Number(spinRewardInput))}
+                  className="h-11 px-6 rounded-xl royal-btn-gold text-xs sm:text-sm font-extrabold cursor-pointer whitespace-nowrap disabled:opacity-60"
+                >
+                  {savingSpinReward ? 'Saving...' : 'Save Spin Reward'}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Recent User Spins History */}
+          <div className="royal-glass-card rounded-3xl p-5 space-y-3">
+            <h3 className="font-display font-bold text-base text-[#FDE68A]">
+              Recent User Spin Wins ({spinSummary?.recentSpins.length ?? 0})
+            </h3>
+            {!spinSummary || spinSummary.recentSpins.length === 0 ? (
+              <p className="text-xs text-purple-200/75 py-4 text-center">
+                No user spins recorded yet.
+              </p>
+            ) : (
+              <div className="space-y-2 max-h-96 overflow-y-auto pr-1">
+                {spinSummary.recentSpins.map((sp) => (
+                  <div
+                    key={sp.id}
+                    className="rounded-xl bg-[#140328] border border-[#FDE68A]/20 px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-bold text-white truncate">
+                        {sp.userName}{' '}
+                        <span className="font-mono font-normal text-purple-200/80">
+                          ({sp.userPhone})
+                        </span>
+                      </p>
+                      <p className="text-[10.5px] text-purple-300/75 tabular-nums">
+                        {new Date(sp.createdAt).toLocaleString()}
+                      </p>
+                    </div>
+                    <span className="font-mono font-extrabold text-sm text-emerald-300 tabular-nums shrink-0">
+                      +Rs. {sp.rewardAmount.toLocaleString()}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {section === 'settings' && (
         <form
           onSubmit={handleSaveSettings}
@@ -4071,6 +4352,24 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   setSettingsForm({
                     ...settingsForm,
                     level3Percent: Number(e.target.value),
+                  })
+                }
+                className="w-full h-11 px-3.5 rounded-xl royal-gaming-input font-mono text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-[#FDE68A] mb-1">
+                4D Spin Winning Prize (PKR)
+              </label>
+              <input
+                type="number"
+                min={1}
+                value={settingsForm.spinRewardAmount ?? 5}
+                onChange={(e) =>
+                  setSettingsForm({
+                    ...settingsForm,
+                    spinRewardAmount: Number(e.target.value),
                   })
                 }
                 className="w-full h-11 px-3.5 rounded-xl royal-gaming-input font-mono text-sm"
@@ -4423,34 +4722,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         )}
 
       {/* Screenshot Preview Lightbox */}
-      {typeof document !== 'undefined' &&
-        previewLightboxUrl &&
-        createPortal(
-          <div
-            className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/92"
-            onClick={() => setPreviewLightboxUrl(null)}
-          >
-            <div
-              className="relative max-w-2xl max-h-[90vh] p-2"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <button
-                type="button"
-                onClick={() => setPreviewLightboxUrl(null)}
-                className="absolute -top-3 -right-3 w-8 h-8 rounded-full bg-white/20 text-white font-bold flex items-center justify-center hover:bg-white/40 cursor-pointer"
-              >
-                ✕
-              </button>
-              <ResilientImage
-                src={sanitizeUrl(previewLightboxUrl)}
-                alt="Screenshot Preview"
-                fallbackLabel="Receipt Preview Unavailable"
-                className="max-h-[85vh] max-w-full rounded-2xl object-contain border border-[#FDE68A]/50 shadow-2xl"
-              />
-            </div>
-          </div>,
-          document.body
-        )}
+      <ImageLightboxModal
+        imageUrl={previewLightboxUrl}
+        title="Screenshot Preview"
+        onClose={() => setPreviewLightboxUrl(null)}
+      />
         </div>
       </div>
     </div>

@@ -54,6 +54,7 @@ export interface PlatformSettingsDto {
   teamLeader24hTarget: number;
   discountEnabled: boolean;
   discountPercent: number;
+  spinRewardAmount?: number;
   planListPosterUrl?: string;
   withdrawalRules: string[];
 }
@@ -108,7 +109,10 @@ function maskPhoneServer(phone: string): string {
   return `${clean.slice(0, 4)}****${clean.slice(-3)}`;
 }
 
-export function mapSettingsRow(r?: RowDataPacket | null): PlatformSettingsDto {
+export function mapSettingsRow(
+  r?: RowDataPacket | null,
+  includeAdminSecrets = false
+): PlatformSettingsDto {
   const imgbbConfigured = Boolean(process.env.IMGBB_API_KEY?.trim());
   const defaultRules = [
     'You must have at least one active investment plan before submitting a withdrawal.',
@@ -136,6 +140,7 @@ export function mapSettingsRow(r?: RowDataPacket | null): PlatformSettingsDto {
       teamLeader24hTarget: 5000,
       discountEnabled: false,
       discountPercent: 10,
+      ...(includeAdminSecrets ? { spinRewardAmount: 5 } : {}),
       planListPosterUrl: '/src/assets/images/malika_plan_list_poster_1797149000100.jpg',
       withdrawalRules: defaultRules,
     };
@@ -160,9 +165,24 @@ export function mapSettingsRow(r?: RowDataPacket | null): PlatformSettingsDto {
     teamLeader24hTarget: Number(r.team_leader_24h_target ?? 5000),
     discountEnabled: Boolean(r.discount_enabled),
     discountPercent: Number(r.discount_percent ?? 10),
+    ...(includeAdminSecrets
+      ? { spinRewardAmount: Math.max(1, Number(r.spin_reward_amount ?? 5)) }
+      : {}),
     planListPosterUrl: r.plan_list_poster_url ? String(r.plan_list_poster_url) : undefined,
     withdrawalRules: Array.isArray(rules) && rules.length > 0 ? rules : defaultRules,
   };
+}
+
+export const BASE_SPIN_WHEEL_SLICES = [5, 1000, 50, 3500, 150, 5000, 500, 2000] as const;
+
+export function buildSpinWheelSlices(configuredReward: number): number[] {
+  const cleanReward = Math.max(1, Math.round(Number(configuredReward) || 5));
+  const slices: number[] = [...BASE_SPIN_WHEEL_SLICES];
+  if (!slices.includes(cleanReward)) {
+    // Seamlessly replace one mid-tier slot (150) without exposing target selection
+    slices[4] = cleanReward;
+  }
+  return slices;
 }
 
 function mapPlanRow(r: RowDataPacket) {
@@ -411,7 +431,7 @@ export async function getScopedStateForUser(authUser: AppUserDto): Promise<AppDa
 
   const allUsers = usersRows.map(mapUserRow);
   const usersById = new Map<string, AppUserDto>(allUsers.map((u) => [u.id, u]));
-  const settings = mapSettingsRow(settingsRows[0]);
+  const settings = mapSettingsRow(settingsRows[0], authUser.role === 'admin');
 
   if (authUser.role === 'admin') {
     return {
@@ -615,7 +635,11 @@ export async function persistStateMutation(
     if (authUser.role === 'admin') {
       // Admin can persist platform settings, plans, payment methods, users, and reviews
       const s = (dbPayload.settings || {}) as Record<string, unknown>;
-      if (s && s.platformName) {
+      if (s && Object.keys(s).length > 0) {
+        const spinRewardUpdate =
+          s.spinRewardAmount !== undefined && Number.isFinite(Number(s.spinRewardAmount))
+            ? Math.max(1, Math.round(Number(s.spinRewardAmount)))
+            : null;
         await conn.query(
           `UPDATE platform_settings SET
             platform_name = ?, whatsapp_channel_url = ?, whatsapp_reward_amount = ?,
@@ -623,7 +647,9 @@ export async function persistStateMutation(
             withdrawal_tax_percent = ?, withdrawal_tax_mode = ?,
             tax_payment_method_name = ?, tax_payment_account_number = ?, tax_payment_holder_name = ?,
             level1_percent = ?, level2_percent = ?, level3_percent = ?, team_leader_24h_target = ?,
-            discount_enabled = ?, discount_percent = ?, plan_list_poster_url = ?, withdrawal_rules = ?
+            discount_enabled = ?, discount_percent = ?,
+            spin_reward_amount = COALESCE(?, spin_reward_amount),
+            plan_list_poster_url = ?, withdrawal_rules = ?
            WHERE id = 1`,
           [
             String(s.platformName || 'Malika Project'),
@@ -643,6 +669,7 @@ export async function persistStateMutation(
             Number(s.teamLeader24hTarget ?? 5000),
             s.discountEnabled ? 1 : 0,
             Number(s.discountPercent ?? 10),
+            spinRewardUpdate,
             s.planListPosterUrl ? String(s.planListPosterUrl) : null,
             JSON.stringify(Array.isArray(s.withdrawalRules) ? s.withdrawalRules : []),
           ]

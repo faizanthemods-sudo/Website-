@@ -1,9 +1,12 @@
 import type {
+  AdminSpinSummaryResponse,
   AppDatabase,
   ChatMessage,
   InvestmentPlan,
   PaymentMethod,
   PlatformSettings,
+  SpinPlayResponse,
+  SpinStatusResponse,
   User,
 } from '../types';
 
@@ -76,6 +79,7 @@ async function apiFetch(path: string, init: RequestInit = {}): Promise<Response>
   }
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
   const res = await fetch(`${API_BASE_URL}${normalizedPath}`, {
+    cache: 'no-store',
     ...init,
     headers,
     credentials: 'include',
@@ -732,6 +736,93 @@ export async function deletePromoApi(
     return {
       ok: false,
       error: err instanceof Error ? err.message : 'Failed to delete promo code.',
+    };
+  }
+}
+
+export async function updateAdminSettingsApi(
+  settings: Partial<PlatformSettings>
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await apiFetch('/admin/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(settings),
+    });
+    const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+    if (!res.ok) {
+      return { ok: false, error: json.error || 'Failed to save platform settings.' };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to save platform settings.',
+    };
+  }
+}
+
+export async function fetchSpinStatusApi(): Promise<{
+  ok: boolean;
+  data?: SpinStatusResponse;
+  error?: string;
+}> {
+  try {
+    const res = await apiFetch('/spin/status');
+    const json = (await res.json().catch(() => ({}))) as SpinStatusResponse & { error?: string };
+    if (!res.ok) {
+      return { ok: false, error: json.error || 'Could not load Lucky Spin status.' };
+    }
+    return { ok: true, data: json };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Could not load Lucky Spin status.',
+    };
+  }
+}
+
+export async function playSpinWheelApi(): Promise<{
+  ok: boolean;
+  data?: SpinPlayResponse;
+  error?: string;
+}> {
+  try {
+    const res = await apiFetch('/spin/play', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+    });
+    const json = (await res.json().catch(() => ({}))) as SpinPlayResponse & { error?: string };
+    if (!res.ok) {
+      return { ok: false, error: json.error || 'Could not play spin.' };
+    }
+    return { ok: true, data: json };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Could not play spin.',
+    };
+  }
+}
+
+export async function fetchAdminSpinSummaryApi(): Promise<{
+  ok: boolean;
+  data?: AdminSpinSummaryResponse;
+  error?: string;
+}> {
+  try {
+    const res = await apiFetch('/admin/spins');
+    const json = (await res.json().catch(() => ({}))) as AdminSpinSummaryResponse & {
+      error?: string;
+    };
+    if (!res.ok) {
+      return { ok: false, error: json.error || 'Could not load spin analytics.' };
+    }
+    return { ok: true, data: json };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Could not load spin analytics.',
     };
   }
 }
