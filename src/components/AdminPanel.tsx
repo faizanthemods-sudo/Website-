@@ -52,6 +52,7 @@ import type {
   PlatformSettings,
   PromoCode,
   User,
+  UserPlan,
 } from '../types';
 import {
   DEFAULT_PLAN_POSTER_URL,
@@ -210,6 +211,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [moderatingUserId, setModeratingUserId] = useState<string | null>(null);
   const [reviewingTaskId, setReviewingTaskId] = useState<string | null>(null);
   const [reviewingProofId, setReviewingProofId] = useState<string | null>(null);
+  const [reviewingDepositId, setReviewingDepositId] = useState<string | null>(null);
+  const [reviewingDepositAction, setReviewingDepositAction] = useState<'approve' | 'reject' | null>(null);
+  const [justCompletedDepositId, setJustCompletedDepositId] = useState<string | null>(null);
+  const [justCompletedDepositAction, setJustCompletedDepositAction] = useState<'approved' | 'rejected' | null>(null);
+  const [reviewingWithdrawalId, setReviewingWithdrawalId] = useState<string | null>(null);
+  const [reviewingWithdrawalAction, setReviewingWithdrawalAction] = useState<'approve' | 'reject' | null>(null);
+  const [justCompletedWdId, setJustCompletedWdId] = useState<string | null>(null);
+  const [justCompletedWdAction, setJustCompletedWdAction] = useState<'approved' | 'rejected' | null>(null);
   const [savingDiscount, setSavingDiscount] = useState(false);
   const [spinSummary, setSpinSummary] = useState<AdminSpinSummaryResponse | null>(null);
   const [loadingSpinSummary, setLoadingSpinSummary] = useState(false);
@@ -476,51 +485,245 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   const handleReviewDeposit = async (depositId: string, approve: boolean) => {
+    if (reviewingDepositId) return;
     const dep = db.deposits.find((d) => d.id === depositId);
     if (!dep || dep.status !== 'pending') return;
 
-    const res = await reviewDepositApi(depositId, approve);
-    if (!res.ok) {
-      showToast({ type: 'error', title: 'Review Failed', message: res.error || 'Failed to review deposit.' });
-      return;
-    }
+    setReviewingDepositId(depositId);
+    setReviewingDepositAction(approve ? 'approve' : 'reject');
 
-    if (approve) {
-      flashNotice(`Approved deposit for ${dep.userName} & activated ${dep.planName}.`);
-    } else {
-      flashNotice(`Rejected deposit for ${dep.userName}.`);
-    }
+    try {
+      const res = await reviewDepositApi(depositId, approve);
+      if (!res.ok) {
+        showToast({
+          type: 'error',
+          title: 'Review Failed',
+          message: res.error || 'Failed to review deposit in database.',
+        });
+        setReviewingDepositId(null);
+        setReviewingDepositAction(null);
+        return;
+      }
 
-    const fresh = await pullRemoteState(db.settings);
-    if (fresh) {
-      onUpdateDb(fresh);
+      const finalStatus = approve ? ('approved' as const) : ('rejected' as const);
+
+      // Show completion state on the card first
+      setJustCompletedDepositId(depositId);
+      setJustCompletedDepositAction(finalStatus);
+
+      if (approve) {
+        flashNotice(`Approved deposit for ${dep.userName} & activated ${dep.planName}. Moved to Approved tab.`);
+      } else {
+        flashNotice(`Rejected deposit for ${dep.userName}. Moved to Rejected tab.`);
+      }
+
+      // 450ms visual completion delay so admin observes the action finish before card moves
+      await new Promise((resolve) => setTimeout(resolve, 450));
+
+      const nextDeposits = db.deposits.map((d) =>
+        d.id === depositId ? { ...d, status: finalStatus, reviewedAt: new Date().toISOString() } : d
+      );
+
+      let nextUserPlans = [...db.userPlans];
+      let nextUsers = [...db.users];
+      let nextTx = [...db.transactions];
+
+      if (approve) {
+        const targetPlan = db.plans.find((p) => p.id === dep.planId);
+        const dailyProfit = targetPlan ? Number(targetPlan.dailyProfit) : Math.max(1, Math.round(dep.amount * 0.2));
+        const durationDays = targetPlan ? Number(targetPlan.durationDays ?? 50) : 50;
+        const neverExpire = targetPlan ? Boolean(targetPlan.neverExpire) : false;
+        const firstIncomeMode: FirstIncomeMode =
+          targetPlan?.firstIncomeMode === 'after_24h' ? 'after_24h' : 'instant';
+        const isInstant = firstIncomeMode === 'instant';
+        const instantCredit = isInstant ? dailyProfit : 0;
+        const now = new Date();
+
+        const newUserPlan: UserPlan = {
+          id: generateId(),
+          userId: dep.userId,
+          planId: dep.planId,
+          planName: dep.planName,
+          investedAmount: dep.amount,
+          dailyProfit,
+          neverExpire,
+          firstIncomeMode,
+          activatedAt: now.toISOString(),
+          nextPayoutAt: new Date(now.getTime() + 24 * 3600 * 1000).toISOString(),
+          lastPayoutAt: isInstant ? now.toISOString() : undefined,
+          expiresAt: neverExpire ? null : new Date(now.getTime() + durationDays * 24 * 3600 * 1000).toISOString(),
+          totalCyclesPaid: isInstant ? 1 : 0,
+          status: 'active',
+          activatedByAdmin: false,
+        };
+
+        nextUserPlans = [
+          newUserPlan,
+          ...nextUserPlans.filter(
+            (up) => !(up.userId === dep.userId && up.planId === dep.planId && up.status === 'active')
+          ),
+        ];
+
+        nextUsers = nextUsers.map((u) => {
+          if (u.id !== dep.userId) return u;
+          return {
+            ...u,
+            totalInvested: Number(u.totalInvested || 0) + dep.amount,
+            balance: Number(u.balance || 0) + instantCredit,
+            totalEarned: Number(u.totalEarned || 0) + instantCredit,
+          };
+        });
+
+        nextTx = [
+          {
+            id: generateId(),
+            userId: dep.userId,
+            type: 'deposit',
+            title: `Deposit Approved (${dep.planName})`,
+            amount: dep.amount,
+            meta: `${dep.methodName} · Plan Activated`,
+            createdAt: now.toISOString(),
+          },
+          ...(isInstant && instantCredit > 0
+            ? [
+                {
+                  id: generateId(),
+                  userId: dep.userId,
+                  type: 'plan_income' as const,
+                  title: `${dep.planName} Instant First Income`,
+                  amount: instantCredit,
+                  meta: 'Instant first profit credited on plan activation',
+                  createdAt: now.toISOString(),
+                },
+              ]
+            : []),
+          ...nextTx,
+        ];
+      }
+
+      const optimisticDb: AppDatabase = {
+        ...db,
+        deposits: nextDeposits,
+        userPlans: nextUserPlans,
+        users: nextUsers,
+        transactions: nextTx,
+      };
+
+      onUpdateDb(optimisticDb);
+
+      setReviewingDepositId(null);
+      setReviewingDepositAction(null);
+      setJustCompletedDepositId(null);
+      setJustCompletedDepositAction(null);
+
+      const fresh = await pullRemoteState(db.settings);
+      if (fresh) {
+        onUpdateDb(fresh);
+      }
+    } catch (err) {
+      setReviewingDepositId(null);
+      setReviewingDepositAction(null);
+      setJustCompletedDepositId(null);
+      setJustCompletedDepositAction(null);
+      showToast({
+        type: 'error',
+        title: 'Review Error',
+        message: err instanceof Error ? err.message : 'Network error reviewing deposit.',
+      });
     }
   };
 
   const handleReviewWithdrawal = async (wdId: string, approve: boolean) => {
+    if (reviewingWithdrawalId) return;
     const wd = db.withdrawals.find((w) => w.id === wdId);
     if (!wd || wd.status !== 'pending') return;
 
-    const res = await reviewWithdrawalApi(wdId, approve);
-    if (!res.ok) {
-      showToast({ type: 'error', title: 'Review Failed', message: res.error || 'Failed to review withdrawal.' });
-      return;
-    }
+    setReviewingWithdrawalId(wdId);
+    setReviewingWithdrawalAction(approve ? 'approve' : 'reject');
 
-    const isModeB = wd.taxMode === 'pay_first';
-    flashNotice(
-      approve
-        ? isModeB
-          ? `Withdrawal of Rs. ${wd.grossAmount.toLocaleString()} & Advance Tax proof both APPROVED for ${wd.userName}.`
-          : `Withdrawal of Rs. ${wd.netAmount.toLocaleString()} net approved for ${wd.userName}.`
-        : isModeB
-        ? `Withdrawal & Advance Tax payment both REJECTED. Rs. ${wd.grossAmount.toLocaleString()} refunded to ${wd.userName}.`
-        : `Withdrawal rejected and Rs. ${wd.grossAmount.toLocaleString()} refunded to ${wd.userName}.`
-    );
+    try {
+      const res = await reviewWithdrawalApi(wdId, approve);
+      if (!res.ok) {
+        showToast({
+          type: 'error',
+          title: 'Review Failed',
+          message: res.error || 'Failed to review withdrawal in database.',
+        });
+        setReviewingWithdrawalId(null);
+        setReviewingWithdrawalAction(null);
+        return;
+      }
 
-    const fresh = await pullRemoteState(db.settings);
-    if (fresh) {
-      onUpdateDb(fresh);
+      const finalStatus = approve ? ('approved' as const) : ('rejected' as const);
+      const isModeB = wd.taxMode === 'pay_first';
+
+      setJustCompletedWdId(wdId);
+      setJustCompletedWdAction(finalStatus);
+
+      flashNotice(
+        approve
+          ? isModeB
+            ? `Withdrawal of Rs. ${wd.grossAmount.toLocaleString()} & Advance Tax proof both APPROVED for ${wd.userName}. Moved to Approved tab.`
+            : `Withdrawal of Rs. ${wd.netAmount.toLocaleString()} net approved for ${wd.userName}. Moved to Approved tab.`
+          : isModeB
+          ? `Withdrawal & Advance Tax payment both REJECTED. Rs. ${wd.grossAmount.toLocaleString()} refunded to ${wd.userName}. Moved to Rejected tab.`
+          : `Withdrawal rejected and Rs. ${wd.grossAmount.toLocaleString()} refunded to ${wd.userName}. Moved to Rejected tab.`
+      );
+
+      // 450ms visual completion delay so admin observes the action finish before card moves
+      await new Promise((resolve) => setTimeout(resolve, 450));
+
+      const nextWds = db.withdrawals.map((w) =>
+        w.id === wdId ? { ...w, status: finalStatus, reviewedAt: new Date().toISOString() } : w
+      );
+
+      let nextUsers = [...db.users];
+      if (approve) {
+        nextUsers = nextUsers.map((u) => {
+          if (u.id !== wd.userId) return u;
+          return {
+            ...u,
+            totalWithdrawn: Number(u.totalWithdrawn || 0) + Number(wd.grossAmount),
+          };
+        });
+      } else {
+        // rejected: refund balance
+        nextUsers = nextUsers.map((u) => {
+          if (u.id !== wd.userId) return u;
+          return {
+            ...u,
+            balance: Number(u.balance || 0) + Number(wd.grossAmount),
+          };
+        });
+      }
+
+      const optimisticDb: AppDatabase = {
+        ...db,
+        withdrawals: nextWds,
+        users: nextUsers,
+      };
+
+      onUpdateDb(optimisticDb);
+
+      setReviewingWithdrawalId(null);
+      setReviewingWithdrawalAction(null);
+      setJustCompletedWdId(null);
+      setJustCompletedWdAction(null);
+
+      const fresh = await pullRemoteState(db.settings);
+      if (fresh) {
+        onUpdateDb(fresh);
+      }
+    } catch (err) {
+      setReviewingWithdrawalId(null);
+      setReviewingWithdrawalAction(null);
+      setJustCompletedWdId(null);
+      setJustCompletedWdAction(null);
+      showToast({
+        type: 'error',
+        title: 'Review Error',
+        message: err instanceof Error ? err.message : 'Network error reviewing withdrawal.',
+      });
     }
   };
 
@@ -1619,66 +1822,119 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             <div className="space-y-4">
               {db.deposits
                 .filter((d) => d.status === depositTab)
-                .map((dep) => (
-                  <div
-                    key={dep.id}
-                    className="rounded-2xl border border-[#FDE68A]/35 bg-[#1B0738]/75 p-4 flex flex-col md:flex-row gap-4 justify-between items-start md:items-center"
-                  >
-                    <div className="flex gap-4 items-center">
-                      <ResilientImage
-                        src={sanitizeUrl(dep.screenshotUrl)}
-                        alt="Deposit proof"
-                        fallbackLabel="Receipt"
-                        onClick={() => setPreviewLightboxUrl(dep.screenshotUrl || null)}
-                        className="w-20 h-20 rounded-xl object-cover border border-[#FDE68A]/40 bg-black/20 shrink-0 cursor-pointer hover:scale-105 transition-transform"
-                      />
-                      <div className="space-y-1 text-xs">
-                        <p className="font-bold text-sm text-white">
-                          {dep.userName} · <span className="font-mono text-[#FDE68A]">{dep.userPhone}</span>
-                        </p>
-                        <p className="text-purple-100 font-semibold">
-                          {dep.planName} · Rs. {dep.amount.toLocaleString()} via {dep.methodName}
-                        </p>
-                        {dep.transactionNote && (
-                          <p className="text-purple-200 font-mono">Note/TID: {dep.transactionNote}</p>
-                        )}
-                        <p className="text-purple-300/80">
-                          {new Date(dep.createdAt).toLocaleString()} · Status:{' '}
-                          <span
-                            className={`font-bold uppercase ${
-                              dep.status === 'approved'
-                                ? 'text-emerald-300'
-                                : dep.status === 'rejected'
-                                ? 'text-red-400'
-                                : 'text-[#FDE68A]'
+                .map((dep) => {
+                  const isThisReviewing = reviewingDepositId === dep.id;
+                  const isJustCompleted = justCompletedDepositId === dep.id;
+                  const isAnyReviewing = Boolean(reviewingDepositId);
+
+                  return (
+                    <div
+                      key={dep.id}
+                      className={`rounded-2xl border transition-all duration-300 p-4 flex flex-col md:flex-row gap-4 justify-between items-start md:items-center ${
+                        isThisReviewing
+                          ? 'border-amber-400/80 bg-[#250d44] shadow-lg shadow-amber-500/10'
+                          : isJustCompleted
+                          ? 'border-emerald-400/90 bg-[#122822] shadow-lg shadow-emerald-500/20'
+                          : 'border-[#FDE68A]/35 bg-[#1B0738]/75'
+                      }`}
+                    >
+                      <div className="flex gap-4 items-center min-w-0">
+                        <ResilientImage
+                          src={sanitizeUrl(dep.screenshotUrl)}
+                          alt="Deposit proof"
+                          fallbackLabel="Receipt"
+                          onClick={() => setPreviewLightboxUrl(dep.screenshotUrl || null)}
+                          className="w-20 h-20 rounded-xl object-cover border border-[#FDE68A]/40 bg-black/20 shrink-0 cursor-pointer hover:scale-105 transition-transform"
+                        />
+                        <div className="space-y-1 text-xs min-w-0">
+                          <p className="font-bold text-sm text-white truncate">
+                            {dep.userName} · <span className="font-mono text-[#FDE68A]">{dep.userPhone}</span>
+                          </p>
+                          <p className="text-purple-100 font-semibold">
+                            {dep.planName} · Rs. {dep.amount.toLocaleString()} via {dep.methodName}
+                          </p>
+                          {dep.transactionNote && (
+                            <p className="text-purple-200 font-mono text-[11px] break-all">Note/TID: {dep.transactionNote}</p>
+                          )}
+                          <div className="text-purple-300/80 flex items-center gap-1.5 flex-wrap">
+                            <span>{new Date(dep.createdAt).toLocaleString()}</span>
+                            <span>·</span>
+                            <span>Status:</span>
+                            <span
+                              className={`font-bold uppercase ${
+                                (isJustCompleted && justCompletedDepositAction === 'approved') || dep.status === 'approved'
+                                  ? 'text-emerald-300'
+                                  : (isJustCompleted && justCompletedDepositAction === 'rejected') || dep.status === 'rejected'
+                                  ? 'text-red-400'
+                                  : 'text-[#FDE68A]'
+                              }`}
+                            >
+                              {isJustCompleted ? justCompletedDepositAction : dep.status}
+                            </span>
+                            {isThisReviewing && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-400/20 text-amber-300 border border-amber-400/40 animate-pulse">
+                                <span className="w-1.5 h-1.5 rounded-full bg-amber-300 animate-ping" />
+                                Processing action...
+                              </span>
+                            )}
+                            {isJustCompleted && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-400/20 text-emerald-300 border border-emerald-400/40">
+                                ✓ Completed! Moving card...
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      {dep.status === 'pending' && (
+                        <div className="flex items-center gap-2 self-end md:self-center shrink-0">
+                          <button
+                            type="button"
+                            disabled={isAnyReviewing}
+                            onClick={() => handleReviewDeposit(dep.id, true)}
+                            className={`px-4 h-10 rounded-xl text-white text-xs font-bold transition-all flex items-center justify-center gap-2 ${
+                              isThisReviewing && reviewingDepositAction === 'approve'
+                                ? 'bg-emerald-700 opacity-90 cursor-wait'
+                                : isAnyReviewing
+                                ? 'bg-emerald-600/40 text-emerald-200/50 cursor-not-allowed'
+                                : 'bg-emerald-600 hover:bg-emerald-500 cursor-pointer active:scale-95 shadow-md'
                             }`}
                           >
-                            {dep.status}
-                          </span>
-                        </p>
-                      </div>
+                            {isThisReviewing && reviewingDepositAction === 'approve' ? (
+                              <>
+                                <span className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                                <span>Approving &amp; Activating...</span>
+                              </>
+                            ) : (
+                              'Approve & Activate'
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isAnyReviewing}
+                            onClick={() => handleReviewDeposit(dep.id, false)}
+                            className={`px-4 h-10 rounded-xl text-white text-xs font-bold transition-all flex items-center justify-center gap-2 ${
+                              isThisReviewing && reviewingDepositAction === 'reject'
+                                ? 'bg-red-700 opacity-90 cursor-wait'
+                                : isAnyReviewing
+                                ? 'bg-red-600/40 text-red-200/50 cursor-not-allowed'
+                                : 'bg-red-600 hover:bg-red-500 cursor-pointer active:scale-95 shadow-md'
+                            }`}
+                          >
+                            {isThisReviewing && reviewingDepositAction === 'reject' ? (
+                              <>
+                                <span className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                                <span>Rejecting...</span>
+                              </>
+                            ) : (
+                              'Reject'
+                            )}
+                          </button>
+                        </div>
+                      )}
                     </div>
-
-                    {dep.status === 'pending' && (
-                      <div className="flex items-center gap-2 self-end md:self-center">
-                        <button
-                          type="button"
-                          onClick={() => handleReviewDeposit(dep.id, true)}
-                          className="px-4 h-10 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer transition-transform active:scale-95 shadow-md"
-                        >
-                          Approve &amp; Activate
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleReviewDeposit(dep.id, false)}
-                          className="px-4 h-10 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold cursor-pointer transition-transform active:scale-95 shadow-md"
-                        >
-                          Reject
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                ))}
+                  );
+                })}
             </div>
           )}
         </div>
@@ -1733,10 +1989,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 .filter((w) => w.status === withdrawalTab)
                 .map((wd) => {
                   const isModeB = wd.taxMode === 'pay_first';
+                  const isThisWdReviewing = reviewingWithdrawalId === wd.id;
+                  const isJustCompleted = justCompletedWdId === wd.id;
+                  const isAnyWdReviewing = Boolean(reviewingWithdrawalId);
+
                   return (
                     <div
                       key={wd.id}
-                      className="rounded-2xl border border-[#FDE68A]/40 bg-gradient-to-br from-[#230949]/95 to-[#16042E]/95 p-4 flex flex-col justify-between gap-4 shadow-lg"
+                      className={`rounded-2xl border transition-all duration-300 p-4 flex flex-col justify-between gap-4 shadow-lg ${
+                        isThisWdReviewing
+                          ? 'border-amber-400/80 bg-[#250d44] shadow-amber-500/10'
+                          : isJustCompleted
+                          ? 'border-emerald-400/90 bg-[#122822] shadow-emerald-500/20'
+                          : 'border-[#FDE68A]/40 bg-gradient-to-br from-[#230949]/95 to-[#16042E]/95'
+                      }`}
                     >
                       {/* Clean Card Header: Method Name & Status */}
                       <div className="flex items-center justify-between gap-3 pb-3 border-b border-[#FDE68A]/20">
@@ -1759,17 +2025,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             </h3>
                           </div>
                         </div>
-                        <span
-                          className={`px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase shrink-0 ${
-                            wd.status === 'approved'
-                              ? 'bg-emerald-500/20 border border-emerald-400/50 text-emerald-300'
-                              : wd.status === 'rejected'
-                              ? 'bg-rose-500/20 border border-rose-400/50 text-rose-300'
-                              : 'bg-amber-500/20 border border-amber-400/50 text-[#FDE68A]'
-                          }`}
-                        >
-                          {wd.status}
-                        </span>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {isThisWdReviewing && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-400/20 text-amber-300 border border-amber-400/40 animate-pulse">
+                              <span className="w-1.5 h-1.5 rounded-full bg-amber-300 animate-ping" />
+                              Processing...
+                            </span>
+                          )}
+                          {isJustCompleted && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-400/20 text-emerald-300 border border-emerald-400/40">
+                              ✓ Completed!
+                            </span>
+                          )}
+                          <span
+                            className={`px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase shrink-0 ${
+                              (isJustCompleted && justCompletedWdAction === 'approved') || wd.status === 'approved'
+                                ? 'bg-emerald-500/20 border border-emerald-400/50 text-emerald-300'
+                                : (isJustCompleted && justCompletedWdAction === 'rejected') || wd.status === 'rejected'
+                                ? 'bg-rose-500/20 border border-rose-400/50 text-rose-300'
+                                : 'bg-amber-500/20 border border-amber-400/50 text-[#FDE68A]'
+                            }`}
+                          >
+                            {isJustCompleted ? justCompletedWdAction : wd.status}
+                          </span>
+                        </div>
                       </div>
 
                       {/* Focused Copyable Payout Details: Name, Number & Amount to Send */}
@@ -1857,17 +2136,45 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         <div className="grid grid-cols-2 gap-2 pt-1">
                           <button
                             type="button"
+                            disabled={isAnyWdReviewing}
                             onClick={() => handleReviewWithdrawal(wd.id, true)}
-                            className="h-10 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer transition-transform active:scale-95 shadow-md"
+                            className={`h-10 rounded-xl text-white text-xs font-bold transition-all flex items-center justify-center gap-1.5 ${
+                              isThisWdReviewing && reviewingWithdrawalAction === 'approve'
+                                ? 'bg-emerald-700 opacity-90 cursor-wait'
+                                : isAnyWdReviewing
+                                ? 'bg-emerald-600/40 text-emerald-200/50 cursor-not-allowed'
+                                : 'bg-emerald-600 hover:bg-emerald-500 cursor-pointer active:scale-95 shadow-md'
+                            }`}
                           >
-                            Approve
+                            {isThisWdReviewing && reviewingWithdrawalAction === 'approve' ? (
+                              <>
+                                <span className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                                <span>Approving...</span>
+                              </>
+                            ) : (
+                              'Approve'
+                            )}
                           </button>
                           <button
                             type="button"
+                            disabled={isAnyWdReviewing}
                             onClick={() => handleReviewWithdrawal(wd.id, false)}
-                            className="h-10 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold cursor-pointer transition-transform active:scale-95 shadow-md"
+                            className={`h-10 rounded-xl text-white text-xs font-bold transition-all flex items-center justify-center gap-1.5 ${
+                              isThisWdReviewing && reviewingWithdrawalAction === 'reject'
+                                ? 'bg-red-700 opacity-90 cursor-wait'
+                                : isAnyWdReviewing
+                                ? 'bg-red-600/40 text-red-200/50 cursor-not-allowed'
+                                : 'bg-red-600 hover:bg-red-500 cursor-pointer active:scale-95 shadow-md'
+                            }`}
                           >
-                            Reject
+                            {isThisWdReviewing && reviewingWithdrawalAction === 'reject' ? (
+                              <>
+                                <span className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                                <span>Rejecting...</span>
+                              </>
+                            ) : (
+                              'Reject'
+                            )}
                           </button>
                         </div>
                       )}

@@ -459,6 +459,17 @@ export async function createDeposit(req: AuthenticatedRequest, res: Response): P
 
   try {
     await ensureSchema();
+
+    // Prevent duplicate deposit submission: if user already has a pending deposit for this plan
+    const [existingPending] = await getDbPool().query<RowDataPacket[]>(
+      "SELECT id FROM deposits WHERE user_id = ? AND plan_id = ? AND status = 'pending' LIMIT 1",
+      [req.authUser.id, planId]
+    );
+    if (existingPending.length > 0) {
+      res.status(200).json({ ok: true, id: existingPending[0].id, alreadyPending: true });
+      return;
+    }
+
     const id = generateUuid();
     await getDbPool().query(
       `INSERT INTO deposits (
@@ -628,7 +639,7 @@ export async function reviewWithdrawal(req: AuthenticatedRequest, res: Response)
     return;
   }
   try {
-    await withTransaction(async (conn) => {
+    const result = await withTransaction(async (conn) => {
       const [rows] = await conn.query<RowDataPacket[]>(
         'SELECT * FROM withdrawals WHERE id = ? FOR UPDATE',
         [id]
@@ -640,7 +651,7 @@ export async function reviewWithdrawal(req: AuthenticatedRequest, res: Response)
       }
       const w = rows[0];
       if (w.status !== 'pending') {
-        return;
+        return { status: String(w.status), alreadyReviewed: true };
       }
       await conn.query('UPDATE withdrawals SET status = ?, reviewed_at = ? WHERE id = ?', [
         decision,
@@ -658,8 +669,9 @@ export async function reviewWithdrawal(req: AuthenticatedRequest, res: Response)
           String(w.user_id),
         ]);
       }
+      return { status: decision, alreadyReviewed: false };
     });
-    res.json({ ok: true });
+    res.json({ ok: true, ...result });
   } catch (err) {
     const code = (err as Error & { statusCode?: number }).statusCode || 500;
     res.status(code).json({ error: err instanceof Error ? err.message : 'Failed to review withdrawal.' });

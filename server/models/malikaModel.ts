@@ -1047,6 +1047,14 @@ export async function persistStateMutation(
     // Insert only new pending deposits belonging to authUser
     for (const d of deposits) {
       if (String(d.userId) !== uid) continue;
+      const [[existingPending]] = [
+        await conn.query<RowDataPacket[]>(
+          "SELECT id FROM deposits WHERE user_id = ? AND plan_id = ? AND status = 'pending' LIMIT 1",
+          [uid, String(d.planId)]
+        ),
+      ];
+      if (existingPending.length > 0) continue;
+
       await conn.query(
         `INSERT IGNORE INTO deposits (
           id, user_id, user_name, user_phone, plan_id, plan_name, amount, method_id, method_name,
@@ -1078,6 +1086,14 @@ export async function persistStateMutation(
         ]),
       ];
       if (existingWd.length > 0) continue;
+
+      const [[existingPendingWd]] = [
+        await conn.query<RowDataPacket[]>(
+          "SELECT id FROM withdrawals WHERE user_id = ? AND status = 'pending' LIMIT 1",
+          [uid]
+        ),
+      ];
+      if (existingPendingWd.length > 0) continue;
 
       const gross = Math.floor(Number(w.grossAmount));
       if (!Number.isFinite(gross) || gross <= 0) continue;
