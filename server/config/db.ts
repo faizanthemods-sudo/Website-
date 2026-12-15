@@ -493,6 +493,7 @@ export async function ensureSchema(): Promise<void> {
   `);
 
   await executeTargetUsersRebalance(db);
+  await cleanupDuplicateWhatsappRewards(db);
 
   schemaInitialized = true;
 }
@@ -660,4 +661,86 @@ export async function executeTargetUsersRebalance(dbPool?: Pool): Promise<{
 
   return { affectedCount: results.length, users: results };
 }
+
+export async function cleanupDuplicateWhatsappRewards(dbPool?: Pool): Promise<number> {
+  const pool = dbPool || getDbPool();
+  try {
+    // 1. Find users who have more than 1 whatsapp_reward transaction
+    const [dupRows] = await pool.query<RowDataPacket[]>(
+      `SELECT user_id, COUNT(*) as cnt, SUM(amount) as total_amount
+       FROM transactions
+       WHERE type = 'whatsapp_reward'
+       GROUP BY user_id
+       HAVING cnt > 1`
+    );
+
+    let cleanedUsersCount = 0;
+
+    for (const row of dupRows) {
+      const uid = String(row.user_id);
+      const [txRows] = await pool.query<RowDataPacket[]>(
+        `SELECT id, amount, created_at
+         FROM transactions
+         WHERE user_id = ? AND type = 'whatsapp_reward'
+         ORDER BY created_at ASC, id ASC`,
+        [uid]
+      );
+
+      if (txRows.length > 1) {
+        const extraTxs = txRows.slice(1);
+        const excessAmount = extraTxs.reduce((sum, t) => sum + Number(t.amount || 0), 0);
+        const extraIds = extraTxs.map((t) => t.id);
+
+        if (extraIds.length > 0) {
+          const placeholders = extraIds.map(() => '?').join(',');
+          await pool.query(`DELETE FROM transactions WHERE id IN (${placeholders})`, extraIds);
+
+          if (excessAmount > 0) {
+            await pool.query(
+              `UPDATE users
+               SET balance = GREATEST(0, balance - ?),
+                   total_earned = GREATEST(0, total_earned - ?),
+                   task_reward_earned = GREATEST(0, task_reward_earned - ?)
+               WHERE id = ?`,
+              [excessAmount, excessAmount, excessAmount, uid]
+            );
+          }
+          cleanedUsersCount++;
+        }
+      }
+    }
+
+    // 2. Deduplicate whatsapp_tasks: if user has an approved task, keep only the earliest approved task and delete others
+    await pool.query(`
+      DELETE t1 FROM whatsapp_tasks t1
+      JOIN whatsapp_tasks t2 ON t1.user_id = t2.user_id AND t1.id != t2.id
+      WHERE (t2.status = 'approved' AND t1.status != 'approved')
+         OR (t1.status = 'approved' AND t2.status = 'approved' AND (t1.created_at > t2.created_at OR (t1.created_at = t2.created_at AND t1.id > t2.id)))
+    `);
+
+    // 3. Remove duplicate pending whatsapp_tasks (keep only 1 pending task per user)
+    await pool.query(`
+      DELETE t1 FROM whatsapp_tasks t1
+      JOIN whatsapp_tasks t2 ON t1.user_id = t2.user_id AND t1.id != t2.id AND t1.status = 'pending' AND t2.status = 'pending'
+      WHERE t1.created_at > t2.created_at OR (t1.created_at = t2.created_at AND t1.id > t2.id)
+    `);
+
+    // 4. Ensure profiles.whatsapp_reward_status is 'approved' for users with an approved task or transaction
+    await pool.query(`
+      UPDATE profiles p
+      JOIN (
+        SELECT DISTINCT user_id FROM whatsapp_tasks WHERE status = 'approved'
+        UNION
+        SELECT DISTINCT user_id FROM transactions WHERE type = 'whatsapp_reward'
+      ) valid_users ON p.user_id = valid_users.user_id
+      SET p.whatsapp_reward_status = 'approved'
+    `);
+
+    return cleanedUsersCount;
+  } catch (err) {
+    console.error('cleanupDuplicateWhatsappRewards error:', err);
+    return 0;
+  }
+}
+
 

@@ -536,6 +536,29 @@ export async function moderateAdminUserApi(
   }
 }
 
+export async function updateAdminUserApi(
+  userId: string,
+  payload: { name?: string; phone?: string; role?: string; isTeamLeader?: boolean; balance?: number; referralCode?: string; referredByCode?: string | null; password?: string }
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await apiFetch(`/admin/users/${encodeURIComponent(userId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+    if (!res.ok) {
+      return { ok: false, error: json.error || 'Failed to update user.' };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to update user.',
+    };
+  }
+}
+
 export async function changePasswordApi(params: {
   currentPassword: string;
   newPassword: string;
@@ -589,7 +612,7 @@ export async function changeUserRoleApi(
 export async function reviewWhatsappTaskApi(
   taskId: string,
   approve: boolean
-): Promise<{ ok: boolean; status?: string; rewardAmount?: number; error?: string }> {
+): Promise<{ ok: boolean; status?: string; rewardAmount?: number; credited?: boolean; error?: string }> {
   try {
     const res = await apiFetch(`/whatsapp-tasks/${encodeURIComponent(taskId)}/review`, {
       method: 'PATCH',
@@ -600,12 +623,13 @@ export async function reviewWhatsappTaskApi(
       ok?: boolean;
       status?: string;
       rewardAmount?: number;
+      credited?: boolean;
       error?: string;
     };
     if (!res.ok) {
       return { ok: false, error: json.error || 'Failed to review WhatsApp task.' };
     }
-    return { ok: true, status: json.status, rewardAmount: json.rewardAmount };
+    return { ok: true, status: json.status, rewardAmount: json.rewardAmount, credited: json.credited };
   } catch (err) {
     return {
       ok: false,

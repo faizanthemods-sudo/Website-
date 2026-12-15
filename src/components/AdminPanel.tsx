@@ -40,6 +40,7 @@ import {
   sendChatMessageDirectly,
   togglePromoApi,
   updateAdminSettingsApi,
+  updateAdminUserApi,
 } from '../lib/api';
 import { playAdminReceiveSound } from '../lib/sound';
 import type {
@@ -150,6 +151,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [editRefCode, setEditRefCode] = useState('');
   const [editReferredBy, setEditReferredBy] = useState('');
   const [editIsLeader, setEditIsLeader] = useState(false);
+  const [editPassword, setEditPassword] = useState('');
   const [posterUrlInput, setPosterUrlInput] = useState(
     db.settings.planListPosterUrl || DEFAULT_PLAN_POSTER_URL
   );
@@ -157,6 +159,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [previewLightboxUrl, setPreviewLightboxUrl] = useState<string | null>(null);
   const [depositTab, setDepositTab] = useState<'pending' | 'approved' | 'rejected'>('pending');
   const [withdrawalTab, setWithdrawalTab] = useState<'pending' | 'approved' | 'rejected'>('pending');
+  const [whatsappTaskTab, setWhatsappTaskTab] = useState<'pending' | 'approved' | 'rejected'>('pending');
+  const [proofTab, setProofTab] = useState<'pending' | 'approved' | 'rejected'>('pending');
   const [isSideDrawerOpen, setIsSideDrawerOpen] = useState(false);
 
   // Active Plans Section state
@@ -3548,6 +3552,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                               setEditRefCode(u.referralCode);
                               setEditReferredBy(u.referredByCode || '');
                               setEditIsLeader(u.isTeamLeader);
+                              setEditPassword('');
                             }}
                             className="px-2.5 py-1.5 rounded-lg border border-[#FDE68A]/45 bg-[#2A0B57] hover:bg-[#381073] font-bold text-[#FDE68A] text-[11px] cursor-pointer"
                           >
@@ -4903,9 +4908,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         createPortal(
           <div className="fixed inset-0 z-[9500] bg-[#120426]/90 flex items-center justify-center p-4">
             <form
-              onSubmit={(e) => {
+              onSubmit={async (e) => {
                 e.preventDefault();
                 if (!editName.trim() || !editPhone.trim()) return;
+                const res = await updateAdminUserApi(editUserModal.id, {
+                  name: editName.trim(),
+                  phone: normalizePhone(editPhone),
+                  referralCode: editRefCode.trim().toUpperCase() || editUserModal.referralCode,
+                  referredByCode: editReferredBy.trim().toUpperCase() || null,
+                  isTeamLeader: editIsLeader,
+                  password: editPassword.trim() || undefined,
+                });
+                if (!res.ok) {
+                  showToast({ type: 'error', title: 'Update Failed', message: res.error || 'Failed to update user details.' });
+                  return;
+                }
                 onUpdateDb({
                   ...db,
                   users: db.users.map((u) =>
@@ -4921,8 +4938,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       : u
                   ),
                 });
-                flashNotice(`Updated details for ${editName.trim()}.`);
+                flashNotice(`Updated details & password for ${editName.trim()}.`);
                 setEditUserModal(null);
+                const fresh = await pullRemoteState(db.settings);
+                if (fresh) onUpdateDb(fresh);
               }}
               className="bg-[#180534] border border-[#FDE68A]/40 w-full max-w-md rounded-3xl p-6 space-y-4 shadow-2xl"
             >
@@ -4984,6 +5003,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   />
                   <span>Team Leader Role</span>
                 </label>
+
+                <div>
+                  <label className="block text-xs font-semibold text-[#FDE68A] mb-1">New Password (leave blank to keep current)</label>
+                  <input
+                    type="text"
+                    value={editPassword}
+                    onChange={(e) => setEditPassword(e.target.value)}
+                    placeholder="Enter new password (optional)"
+                    className="w-full h-10 px-3 rounded-xl royal-gaming-input text-sm"
+                  />
+                </div>
               </div>
 
               <div className="flex gap-2 justify-end pt-2">

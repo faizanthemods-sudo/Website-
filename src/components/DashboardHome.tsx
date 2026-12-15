@@ -459,10 +459,26 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
     setTaskErr('');
     setTaskMsg('');
 
-    if (currentUser.whatsappRewardStatus === 'approved') {
-      const msg = 'You have already claimed this one-time reward.';
+    const hasAlreadyClaimed =
+      currentUser.whatsappRewardStatus === 'approved' ||
+      db.whatsappTasks.some((t) => t.userId === currentUser.id && t.status === 'approved') ||
+      db.transactions.some((tx) => tx.userId === currentUser.id && tx.type === 'whatsapp_reward');
+
+    if (hasAlreadyClaimed) {
+      const msg = 'You have already received this one-time WhatsApp channel reward.';
       setTaskErr(msg);
       showToast({ type: 'error', title: 'Reward Already Claimed', message: msg });
+      return;
+    }
+
+    const hasPendingSubmission =
+      currentUser.whatsappRewardStatus === 'pending' ||
+      db.whatsappTasks.some((t) => t.userId === currentUser.id && t.status === 'pending');
+
+    if (hasPendingSubmission) {
+      const msg = 'Your WhatsApp screenshot is already pending Admin review. Please wait.';
+      setTaskErr(msg);
+      showToast({ type: 'info', title: 'Already Submitted', message: msg });
       return;
     }
 
@@ -820,12 +836,15 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
               <span className="truncate">Follow Channel</span>
             </button>
 
-            {currentUser.whatsappRewardStatus === 'approved' ? (
+            {currentUser.whatsappRewardStatus === 'approved' ||
+            db.whatsappTasks.some((t) => t.userId === currentUser.id && t.status === 'approved') ||
+            db.transactions.some((tx) => tx.userId === currentUser.id && tx.type === 'whatsapp_reward') ? (
               <div className="min-h-[40px] px-3 rounded-xl bg-emerald-500/20 border border-emerald-400/50 text-emerald-200 text-xs font-bold flex items-center justify-center gap-1.5">
                 <RoyalSvg kind="check" className="w-4 h-4 shrink-0" />
-                <span className="truncate">Approved</span>
+                <span className="truncate">Reward Claimed</span>
               </div>
-            ) : currentUser.whatsappRewardStatus === 'pending' ? (
+            ) : currentUser.whatsappRewardStatus === 'pending' ||
+              db.whatsappTasks.some((t) => t.userId === currentUser.id && t.status === 'pending') ? (
               <div className="min-h-[40px] px-3 rounded-xl bg-amber-500/20 border border-amber-400/50 text-[#FDE68A] text-xs font-bold flex items-center justify-center text-center">
                 Pending Review
               </div>

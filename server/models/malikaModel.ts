@@ -1177,6 +1177,31 @@ export async function persistStateMutation(
     // Insert new pending WhatsApp channel submissions belonging to authUser
     for (const t of whatsappTasks) {
       if (String(t.userId) !== uid) continue;
+
+      const [[userProf]] = [
+        await conn.query<RowDataPacket[]>(
+          "SELECT whatsapp_reward_status FROM profiles WHERE user_id = ? LIMIT 1",
+          [uid]
+        ),
+      ];
+      if (userProf[0]?.whatsapp_reward_status === 'approved') continue;
+
+      const [[existingApproved]] = [
+        await conn.query<RowDataPacket[]>(
+          "SELECT id FROM whatsapp_tasks WHERE user_id = ? AND status = 'approved' LIMIT 1",
+          [uid]
+        ),
+      ];
+      if (existingApproved.length > 0) continue;
+
+      const [[existingPending]] = [
+        await conn.query<RowDataPacket[]>(
+          "SELECT id FROM whatsapp_tasks WHERE user_id = ? AND status = 'pending' LIMIT 1",
+          [uid]
+        ),
+      ];
+      if (existingPending.length > 0) continue;
+
       await conn.query(
         `INSERT IGNORE INTO whatsapp_tasks (
           id, user_id, user_name, user_phone, screenshot_url, reward_amount, status, created_at

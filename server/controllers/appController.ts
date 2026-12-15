@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express';
 import type { Pool, PoolConnection, RowDataPacket } from 'mysql2/promise';
+import bcrypt from 'bcryptjs';
 import {
   checkDatabaseConnection,
   ensureSchema,
@@ -809,6 +810,26 @@ export async function reviewWhatsappTask(req: AuthenticatedRequest, res: Respons
       const decision = approve ? 'approved' : 'rejected';
       const rewardAmount = Number(task.reward_amount ?? 0);
       const nowDt = toMysqlDatetime(new Date());
+      const userId = String(task.user_id);
+
+      // Check if user has ALREADY been credited a WhatsApp reward
+      const [existingApprovedTasks] = await conn.query<RowDataPacket[]>(
+        "SELECT id FROM whatsapp_tasks WHERE user_id = ? AND status = 'approved' AND id != ? LIMIT 1",
+        [userId, taskId]
+      );
+      const [existingRewardTx] = await conn.query<RowDataPacket[]>(
+        "SELECT id FROM transactions WHERE user_id = ? AND type = 'whatsapp_reward' LIMIT 1",
+        [userId]
+      );
+      const [userProfileRows] = await conn.query<RowDataPacket[]>(
+        "SELECT whatsapp_reward_status FROM profiles WHERE user_id = ? LIMIT 1",
+        [userId]
+      );
+
+      const alreadyHasReward =
+        existingApprovedTasks.length > 0 ||
+        existingRewardTx.length > 0 ||
+        userProfileRows[0]?.whatsapp_reward_status === 'approved';
 
       await conn.query(
         'UPDATE whatsapp_tasks SET status = ?, reviewed_at = ? WHERE id = ?',
@@ -819,22 +840,39 @@ export async function reviewWhatsappTask(req: AuthenticatedRequest, res: Respons
         `INSERT INTO profiles (user_id, whatsapp_reward_status, whatsapp_screenshot_url)
          VALUES (?, ?, ?)
          ON DUPLICATE KEY UPDATE whatsapp_reward_status = VALUES(whatsapp_reward_status)`,
-        [String(task.user_id), decision, String(task.screenshot_url || '')]
+        [userId, decision, String(task.screenshot_url || '')]
       );
 
-      if (approve && rewardAmount > 0) {
+      // If approving, reject any other pending tasks for this user so they don't linger
+      if (approve) {
+        await conn.query(
+          "UPDATE whatsapp_tasks SET status = 'rejected', reviewed_at = ? WHERE user_id = ? AND id != ? AND status = 'pending'",
+          [nowDt, userId, taskId]
+        );
+      }
+
+      // ONLY credit if approving and user has NEVER received the reward before!
+      let credited = false;
+      if (approve && rewardAmount > 0 && !alreadyHasReward) {
         await conn.query(
           'UPDATE users SET balance = balance + ?, total_earned = total_earned + ?, task_reward_earned = task_reward_earned + ? WHERE id = ?',
-          [rewardAmount, rewardAmount, rewardAmount, String(task.user_id)]
+          [rewardAmount, rewardAmount, rewardAmount, userId]
         );
         await conn.query(
           `INSERT INTO transactions (id, user_id, type, title, amount, meta, created_at)
            VALUES (?, ?, 'whatsapp_reward', 'WhatsApp Channel Follow Reward', ?, 'One-time verified task bonus', ?)`,
-          [generateUuid(), String(task.user_id), rewardAmount, nowDt]
+          [generateUuid(), userId, rewardAmount, nowDt]
         );
+        credited = true;
       }
 
-      return { status: decision, rewardAmount, alreadyReviewed: false };
+      return {
+        status: decision,
+        rewardAmount: credited ? rewardAmount : 0,
+        alreadyReviewed: false,
+        credited,
+        alreadyHadReward: alreadyHasReward,
+      };
     });
 
     res.json({ ok: true, ...result });
@@ -997,13 +1035,26 @@ export async function updateAdminUser(req: AuthenticatedRequest, res: Response):
   const b = req.body || {};
   try {
     await ensureSchema();
+    const newPassword = String(b.password || '').trim();
+    let passwordHashUpdate: string | null = null;
+    if (newPassword.length > 0) {
+      if (newPassword.length < 6) {
+        res.status(400).json({ error: 'Password must be at least 6 characters.' });
+        return;
+      }
+      passwordHashUpdate = await bcrypt.hash(newPassword, 10);
+    }
+
     await getDbPool().query(
       `UPDATE users SET
         name = COALESCE(?, name),
         phone = COALESCE(?, phone),
         role = COALESCE(?, role),
         is_team_leader = COALESCE(?, is_team_leader),
-        balance = COALESCE(?, balance)
+        balance = COALESCE(?, balance),
+        referral_code = COALESCE(?, referral_code),
+        referred_by_code = COALESCE(?, referred_by_code),
+        password_hash = COALESCE(?, password_hash)
        WHERE id = ?`,
       [
         b.name !== undefined ? String(b.name) : null,
@@ -1011,6 +1062,9 @@ export async function updateAdminUser(req: AuthenticatedRequest, res: Response):
         b.role !== undefined ? (b.role === 'admin' ? 'admin' : 'user') : null,
         b.isTeamLeader !== undefined ? (b.isTeamLeader ? 1 : 0) : null,
         b.balance !== undefined ? Number(b.balance) : null,
+        b.referralCode !== undefined ? String(b.referralCode).toUpperCase() : null,
+        b.referredByCode !== undefined ? (b.referredByCode ? String(b.referredByCode).toUpperCase() : null) : null,
+        passwordHashUpdate,
         id,
       ]
     );
