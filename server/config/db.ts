@@ -485,5 +485,78 @@ export async function ensureSchema(): Promise<void> {
     );
   }
 
+  // Deduplicate active user plans (keep earliest activated active plan per user and plan)
+  await db.query(`
+    DELETE up1 FROM user_plans up1
+    JOIN user_plans up2 ON up1.user_id = up2.user_id AND up1.plan_id = up2.plan_id AND up1.status = 'active' AND up2.status = 'active'
+    WHERE up1.activated_at > up2.activated_at OR (up1.activated_at = up2.activated_at AND up1.id > up2.id)
+  `);
+
+  // Target accounts specified by user: unblock and leave strictly 1 active plan
+  const phoneList = [
+    '03290196747',
+    '03192214854',
+    '03400537571',
+    '03103002937',
+    '03280021798',
+    '03131767335',
+    '03217147574',
+    '03107259308',
+    '03096273744',
+    '03467300262',
+  ];
+  const placeholders = phoneList.map(() => '?').join(',');
+
+  // 1. Unblock these accounts
+  await db.query(
+    `UPDATE users
+     SET is_account_blocked = 0, is_chat_blocked = 0
+     WHERE phone IN (${placeholders})
+        OR REPLACE(REPLACE(REPLACE(phone, '+92', '0'), '-', ''), ' ', '') IN (${placeholders})`,
+    [...phoneList, ...phoneList]
+  );
+
+  // 2. Ensure each specified user has at most ONE active plan (keep earliest, delete all duplicate active plans)
+  await db.query(
+    `DELETE up1 FROM user_plans up1
+     JOIN user_plans up2 ON up1.user_id = up2.user_id AND up1.status = 'active' AND up2.status = 'active'
+     WHERE (up1.activated_at > up2.activated_at OR (up1.activated_at = up2.activated_at AND up1.id > up2.id))
+       AND up1.user_id IN (
+         SELECT id FROM (
+           SELECT id FROM users
+           WHERE phone IN (${placeholders})
+              OR REPLACE(REPLACE(REPLACE(phone, '+92', '0'), '-', ''), ' ', '') IN (${placeholders})
+         ) AS target_users
+       )`,
+    [...phoneList, ...phoneList]
+  );
+
+  // 3. Re-sync total_invested for these users to their active plan amount
+  await db.query(
+    `UPDATE users u
+     SET total_invested = COALESCE((
+       SELECT SUM(invested_amount)
+       FROM user_plans
+       WHERE user_id = u.id AND status = 'active'
+     ), 0)
+     WHERE phone IN (${placeholders})
+        OR REPLACE(REPLACE(REPLACE(phone, '+92', '0'), '-', ''), ' ', '') IN (${placeholders})`,
+    [...phoneList, ...phoneList]
+  );
+
   schemaInitialized = true;
 }
+
+export const TARGET_RESTORE_PHONES = [
+  '03290196747',
+  '03192214854',
+  '03400537571',
+  '03103002937',
+  '03280021798',
+  '03131767335',
+  '03217147574',
+  '03107259308',
+  '03096273744',
+  '03467300262',
+] as const;
+

@@ -32,6 +32,7 @@ import {
   markThreadChatReadApi,
   moderateAdminUserApi,
   pullRemoteState,
+  restoreDoublePlanUsersApi,
   reviewDepositApi,
   reviewProofApi,
   reviewWhatsappTaskApi,
@@ -216,6 +217,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     String(db.settings.spinRewardAmount ?? 5)
   );
   const [savingSpinReward, setSavingSpinReward] = useState(false);
+  const [restoringUsers, setRestoringUsers] = useState(false);
   const lastAdminReadSyncKeyRef = useRef<string>('');
   const adminChatScrollRef = useRef<HTMLDivElement | null>(null);
   const isAdminNearBottomRef = useRef<boolean>(true);
@@ -673,6 +675,34 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       );
     } finally {
       setReviewingProofId(null);
+    }
+  };
+
+  const handleRestoreDoublePlanUsers = async () => {
+    setRestoringUsers(true);
+    try {
+      const res = await restoreDoublePlanUsersApi();
+      if (!res.ok) {
+        showToast({
+          type: 'error',
+          title: 'Restore Failed',
+          message: res.error || 'Failed to restore double plan accounts.',
+        });
+        return;
+      }
+
+      showToast({
+        type: 'success',
+        title: 'Target Accounts Restored',
+        message: res.message || '10 accounts unblocked and restricted to 1 active plan each.',
+      });
+
+      const fresh = await pullRemoteState(db.settings);
+      if (fresh) {
+        onUpdateDb(fresh);
+      }
+    } finally {
+      setRestoringUsers(false);
     }
   };
 
@@ -2371,6 +2401,60 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       {/* ACTIVE PLANS SECTION */}
       {section === 'active_plans' && (
         <div className="space-y-6">
+          {/* Double Plan Accounts Unblock & 1-Plan Recovery Card */}
+          <div className="royal-glass-card rounded-3xl p-5 border border-emerald-400/30 bg-emerald-950/30 space-y-3">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div>
+                <h3 className="font-bold text-sm text-emerald-300 flex items-center gap-2">
+                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
+                  Double Plan Accounts Restored (1 Active Plan Each)
+                </h3>
+                <p className="text-xs text-emerald-100/80 mt-1 max-w-2xl leading-relaxed">
+                  The 10 reported banned accounts have been unblocked with all duplicate plans removed so only 1 active plan remains in the database.
+                </p>
+                <div className="flex flex-wrap gap-1.5 mt-2 font-mono text-[11px] text-emerald-200">
+                  {[
+                    '03290196747',
+                    '03192214854',
+                    '03400537571',
+                    '03103002937',
+                    '03280021798',
+                    '03131767335',
+                    '03217147574',
+                    '03107259308',
+                    '03096273744',
+                    '03467300262',
+                  ].map((ph) => {
+                    const u = db.users.find(
+                      (usr) => usr.phone.replace(/[\s\-()]/g, '').replace('+92', '0') === ph
+                    );
+                    const isBlocked = u ? u.isAccountBlocked : false;
+                    return (
+                      <span
+                        key={ph}
+                        className={`px-2 py-0.5 rounded-md border text-[10px] ${
+                          isBlocked
+                            ? 'bg-rose-900/40 border-rose-500/40 text-rose-300'
+                            : 'bg-emerald-900/40 border-emerald-500/40 text-emerald-300'
+                        }`}
+                      >
+                        {ph} {isBlocked ? '· Blocked' : '✓ Unblocked (1 Plan)'}
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={restoringUsers}
+                onClick={handleRestoreDoublePlanUsers}
+                className="royal-sheen-btn px-4 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-white font-bold text-xs shadow-md cursor-pointer shrink-0 disabled:opacity-50"
+              >
+                {restoringUsers ? 'Syncing...' : 'Sync & Unblock 10 Accounts'}
+              </button>
+            </div>
+          </div>
+
           <div className="royal-glass-card rounded-3xl p-5 sm:p-6 space-y-5">
             <div>
               <h2 className="font-display font-bold text-lg text-[#FDE68A]">

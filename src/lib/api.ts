@@ -872,3 +872,52 @@ export async function reviewWithdrawalApi(
     };
   }
 }
+
+export async function restoreDoublePlanUsersApi(): Promise<{
+  ok: boolean;
+  unblockedUsersCount?: number;
+  plansCleanedCount?: number;
+  targetAccounts?: Array<{
+    id: string;
+    name: string;
+    phone: string;
+    isAccountBlocked: boolean;
+    isChatBlocked: boolean;
+    totalInvested: number;
+    activePlansCount: number;
+  }>;
+  message?: string;
+  error?: string;
+}> {
+  try {
+    const res = await apiFetch('/admin/restore-double-plan-users', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+    });
+    const json = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      unblockedUsersCount?: number;
+      plansCleanedCount?: number;
+      targetAccounts?: Array<{
+        id: string;
+        name: string;
+        phone: string;
+        isAccountBlocked: boolean;
+        isChatBlocked: boolean;
+        totalInvested: number;
+        activePlansCount: number;
+      }>;
+      message?: string;
+      error?: string;
+    };
+    if (!res.ok) {
+      return { ok: false, error: json.error || 'Failed to restore double plan accounts.' };
+    }
+    return { ok: true, ...json };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to restore double plan accounts.',
+    };
+  }
+}

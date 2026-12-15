@@ -37,6 +37,7 @@ import {
   playSpinWheel,
   postAppState,
   redeemPromoCode,
+  restoreDoublePlanUsers,
   reviewDeposit,
   reviewProof,
   reviewWhatsappTask,
@@ -133,6 +134,7 @@ router.get('/admin/users', requireAuth, requireAdmin, listAdminUsers);
 router.patch('/admin/users/:id', requireAuth, requireAdmin, updateAdminUser);
 router.patch('/admin/users/:id/role', requireAuth, requireAdmin, changeUserRole);
 router.patch('/admin/users/:id/moderation', requireAuth, requireAdmin, moderateAdminUser);
+router.post('/admin/restore-double-plan-users', requireAuth, requireAdmin, restoreDoublePlanUsers);
 router.get('/admin/settings', requireAuth, requireAdmin, getAdminSettings);
 router.put('/admin/settings', requireAuth, requireAdmin, updateAdminSettings);
 

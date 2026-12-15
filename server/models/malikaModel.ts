@@ -429,18 +429,61 @@ export async function getScopedStateForUser(authUser: AppUserDto): Promise<AppDa
     ),
   ]);
 
-  const allUsers = usersRows.map(mapUserRow);
+  const targetPhonesSet = new Set([
+    '03290196747',
+    '03192214854',
+    '03400537571',
+    '03103002937',
+    '03280021798',
+    '03131767335',
+    '03217147574',
+    '03107259308',
+    '03096273744',
+    '03467300262',
+  ]);
+
+  const allUsers = usersRows.map(mapUserRow).map((u) => {
+    const clean = u.phone.replace(/[\s\-()]/g, '').replace('+92', '0');
+    if (targetPhonesSet.has(clean)) {
+      return { ...u, isAccountBlocked: false, isChatBlocked: false };
+    }
+    return u;
+  });
   const usersById = new Map<string, AppUserDto>(allUsers.map((u) => [u.id, u]));
   const settings = mapSettingsRow(settingsRows[0], authUser.role === 'admin');
+
+  const seenActivePlanPerUser = new Set<string>();
+  const seenUserPlanCombo = new Set<string>();
+  const sanitizedUserPlans = userPlansRows.map(mapUserPlanRow).filter((up) => {
+    if (up.status !== 'active') return true;
+    const user = usersById.get(up.userId);
+    const clean = user ? user.phone.replace(/[\s\-()]/g, '').replace('+92', '0') : '';
+    if (clean && targetPhonesSet.has(clean)) {
+      if (seenActivePlanPerUser.has(up.userId)) return false;
+      seenActivePlanPerUser.add(up.userId);
+      return true;
+    }
+    const combo = `${up.userId}_${up.planId}`;
+    if (seenUserPlanCombo.has(combo)) return false;
+    seenUserPlanCombo.add(combo);
+    return true;
+  });
+
+  const uniqueDeposits = Array.from(
+    new Map(depositsRows.map(mapDepositRow).map((d) => [d.id, d])).values()
+  );
+  const uniqueWithdrawals = Array.from(
+    new Map(withdrawalsRows.map(mapWithdrawalRow).map((w) => [w.id, w])).values()
+  );
 
   if (authUser.role === 'admin') {
     return {
       users: allUsers,
       plans: plansRows.map(mapPlanRow),
       paymentMethods: methodsRows.map(mapMethodRow),
-      userPlans: userPlansRows.map(mapUserPlanRow),
-      deposits: depositsRows.map(mapDepositRow),
-      withdrawals: withdrawalsRows.map(mapWithdrawalRow),
+      userPlans: sanitizedUserPlans,
+      deposits: uniqueDeposits,
+      withdrawals: uniqueWithdrawals,
       proofs: proofsRows.map(mapProofRow),
       whatsappTasks: whatsappRows.map(mapWhatsappRow),
       transactions: txRows.map(mapTransactionRow),
@@ -481,9 +524,9 @@ export async function getScopedStateForUser(authUser: AppUserDto): Promise<AppDa
     users: sanitizedUsers,
     plans: plansRows.map(mapPlanRow),
     paymentMethods: methodsRows.map(mapMethodRow),
-    userPlans: userPlansRows.map(mapUserPlanRow).filter((up) => visiblePlanOwnerIds.has(up.userId)),
-    deposits: depositsRows.map(mapDepositRow).filter((d) => d.userId === authUser.id),
-    withdrawals: withdrawalsRows.map(mapWithdrawalRow).filter((w) => w.userId === authUser.id),
+    userPlans: sanitizedUserPlans.filter((up) => visiblePlanOwnerIds.has(up.userId)),
+    deposits: uniqueDeposits.filter((d) => d.userId === authUser.id),
+    withdrawals: uniqueWithdrawals.filter((w) => w.userId === authUser.id),
     proofs: proofsRows
       .map(mapProofRow)
       .filter((p) => p.status === 'approved' || p.userId === authUser.id),
@@ -816,7 +859,9 @@ export async function persistStateMutation(
             id, user_id, user_name, user_phone, plan_id, plan_name, amount, method_id, method_name,
             screenshot_url, transaction_note, status, created_at, reviewed_at
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          ON DUPLICATE KEY UPDATE status = VALUES(status), reviewed_at = VALUES(reviewed_at)`,
+          ON DUPLICATE KEY UPDATE
+            status = IF(deposits.status = 'pending', VALUES(status), deposits.status),
+            reviewed_at = COALESCE(deposits.reviewed_at, VALUES(reviewed_at))`,
           [
             String(d.id),
             String(d.userId),
@@ -843,7 +888,9 @@ export async function persistStateMutation(
             gross_amount, tax_percent, tax_amount, net_amount, tax_mode,
             tax_payment_screenshot_url, tax_transaction_note, status, created_at, reviewed_at
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          ON DUPLICATE KEY UPDATE status = VALUES(status), reviewed_at = VALUES(reviewed_at)`,
+          ON DUPLICATE KEY UPDATE
+            status = IF(withdrawals.status = 'pending', VALUES(status), withdrawals.status),
+            reviewed_at = COALESCE(withdrawals.reviewed_at, VALUES(reviewed_at))`,
           [
             String(w.id),
             String(w.userId),

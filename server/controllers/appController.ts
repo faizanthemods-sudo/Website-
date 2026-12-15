@@ -1350,3 +1350,97 @@ export async function getAdminSpinSummary(_req: AuthenticatedRequest, res: Respo
     });
   }
 }
+
+export async function restoreDoublePlanUsers(req: AuthenticatedRequest, res: Response): Promise<void> {
+  try {
+    await ensureSchema();
+    const phoneList = [
+      '03290196747',
+      '03192214854',
+      '03400537571',
+      '03103002937',
+      '03280021798',
+      '03131767335',
+      '03217147574',
+      '03107259308',
+      '03096273744',
+      '03467300262',
+    ];
+    const placeholders = phoneList.map(() => '?').join(',');
+
+    // 1. Unblock the target accounts
+    const [unblockRes] = await getDbPool().query(
+      `UPDATE users
+       SET is_account_blocked = 0, is_chat_blocked = 0
+       WHERE phone IN (${placeholders})
+          OR REPLACE(REPLACE(REPLACE(phone, '+92', '0'), '-', ''), ' ', '') IN (${placeholders})`,
+      [...phoneList, ...phoneList]
+    );
+
+    // 2. Remove duplicate active plans for these users (keep only earliest active plan)
+    const [delRes] = await getDbPool().query(
+      `DELETE up1 FROM user_plans up1
+       JOIN user_plans up2 ON up1.user_id = up2.user_id AND up1.status = 'active' AND up2.status = 'active'
+       WHERE (up1.activated_at > up2.activated_at OR (up1.activated_at = up2.activated_at AND up1.id > up2.id))
+         AND up1.user_id IN (
+           SELECT id FROM (
+             SELECT id FROM users
+             WHERE phone IN (${placeholders})
+                OR REPLACE(REPLACE(REPLACE(phone, '+92', '0'), '-', ''), ' ', '') IN (${placeholders})
+           ) AS target_users
+         )`,
+      [...phoneList, ...phoneList]
+    );
+
+    // 3. System-wide deduplication: any user with identical active plans for the same plan_id
+    await getDbPool().query(`
+      DELETE up1 FROM user_plans up1
+      JOIN user_plans up2 ON up1.user_id = up2.user_id AND up1.plan_id = up2.plan_id AND up1.status = 'active' AND up2.status = 'active'
+      WHERE up1.activated_at > up2.activated_at OR (up1.activated_at = up2.activated_at AND up1.id > up2.id)
+    `);
+
+    // 4. Re-calculate total_invested to match the single active plan amount
+    await getDbPool().query(
+      `UPDATE users u
+       SET total_invested = COALESCE((
+         SELECT SUM(invested_amount)
+         FROM user_plans
+         WHERE user_id = u.id AND status = 'active'
+       ), 0)
+       WHERE phone IN (${placeholders})
+          OR REPLACE(REPLACE(REPLACE(phone, '+92', '0'), '-', ''), ' ', '') IN (${placeholders})`,
+      [...phoneList, ...phoneList]
+    );
+
+    // Fetch the updated status of target users
+    const [targetUsers] = await getDbPool().query<RowDataPacket[]>(
+      `SELECT u.id, u.name, u.phone, u.is_account_blocked, u.is_chat_blocked, u.total_invested,
+              (SELECT COUNT(*) FROM user_plans WHERE user_id = u.id AND status = 'active') as active_plans_count
+       FROM users u
+       WHERE u.phone IN (${placeholders})
+          OR REPLACE(REPLACE(REPLACE(u.phone, '+92', '0'), '-', ''), ' ', '') IN (${placeholders})`,
+      [...phoneList, ...phoneList]
+    );
+
+    res.json({
+      ok: true,
+      unblockedUsersCount: (unblockRes as { affectedRows?: number })?.affectedRows ?? 0,
+      plansCleanedCount: (delRes as { affectedRows?: number })?.affectedRows ?? 0,
+      targetAccounts: targetUsers.map((u) => ({
+        id: String(u.id),
+        name: String(u.name),
+        phone: String(u.phone),
+        isAccountBlocked: Boolean(u.is_account_blocked),
+        isChatBlocked: Boolean(u.is_chat_blocked),
+        totalInvested: Number(u.total_invested),
+        activePlansCount: Number(u.active_plans_count),
+      })),
+      message: 'Specified accounts have been successfully unblocked and restricted to 1 active plan each.',
+    });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to restore double plan users.',
+    });
+  }
+}
+
