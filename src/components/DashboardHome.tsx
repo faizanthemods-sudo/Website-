@@ -1033,9 +1033,7 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
               </h2>
             </div>
             <p className="text-[11px] sm:text-xs text-purple-100/90 truncate tabular-nums">
-              {currentUser.totalWithdrawn > 0
-                ? `Your Name · Rs. ${currentUser.totalWithdrawn.toLocaleString()} Proof · Link & Urdu/English Msg`
-                : `Your Name · Code ${currentUser.referralCode} · L1 ${db.settings.level1Percent}% Commission Card`}
+              {currentUser.name} · Code {currentUser.referralCode} · Scannable QR &amp; Urdu/English Msg
             </p>
           </div>
         </div>

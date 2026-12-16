@@ -506,6 +506,7 @@ export default function App() {
   };
 
   const handleImpersonate = (targetUserId: string) => {
+    if (authUser?.role !== 'admin') return;
     const nextSession: SessionState = {
       authUserId: session.authUserId,
       impersonatedUserId: targetUserId,

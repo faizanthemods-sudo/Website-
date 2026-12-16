@@ -1,3 +1,4 @@
+import QRCode from 'qrcode';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { OFFICIAL_LOGO_PATH } from '../lib/assets';
@@ -15,17 +16,6 @@ export interface ShareEarnPosterModalProps {
 
 type PosterTheme = 'royal' | 'emerald';
 type MessageLang = 'roman' | 'urdu' | 'english';
-
-function formatShortDate(iso?: string): string {
-  if (!iso) return 'Verified';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return 'Verified';
-  return d.toLocaleDateString('en-PK', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  });
-}
 
 function drawRoundedRectPath(
   ctx: CanvasRenderingContext2D,
@@ -77,6 +67,25 @@ function strokeRoundedRect(
   ctx.strokeStyle = stroke;
   ctx.lineWidth = lineWidth;
   ctx.stroke();
+}
+
+function drawDiamond(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  size: number,
+  fill: string
+): void {
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - size);
+  ctx.lineTo(cx + size, cy);
+  ctx.lineTo(cx, cy + size);
+  ctx.lineTo(cx - size, cy);
+  ctx.closePath();
+  ctx.fillStyle = fill;
+  ctx.fill();
+  ctx.restore();
 }
 
 function wrapCanvasText(
@@ -164,7 +173,6 @@ export const ShareEarnPosterModal: React.FC<ShareEarnPosterModalProps> = ({
   );
   const [lang, setLang] = useState<MessageLang>('roman');
   const [showExactAmounts, setShowExactAmounts] = useState(true);
-  const [includeCommunityProof, setIncludeCommunityProof] = useState(true);
   const [customMessage, setCustomMessage] = useState('');
   const [isMessageEdited, setIsMessageEdited] = useState(false);
   const [posterUrl, setPosterUrl] = useState('');
@@ -191,107 +199,52 @@ export const ShareEarnPosterModal: React.FC<ShareEarnPosterModalProps> = ({
     [activeUserPlans]
   );
 
-  // User's own latest approved withdrawal (sorted newest first)
-  const latestUserWithdrawal = useMemo(() => {
-    const approved = db.withdrawals
-      .filter((w) => w.userId === currentUser.id && w.status === 'approved')
-      .sort(
-        (a, b) =>
-          new Date(b.reviewedAt || b.createdAt).getTime() -
-          new Date(a.reviewedAt || a.createdAt).getTime()
-      );
-    return approved[0] || null;
-  }, [db.withdrawals, currentUser.id]);
-
-  // User's own latest approved withdrawal proof screenshot
-  const latestUserProof = useMemo(() => {
-    const approved = db.proofs
-      .filter((p) => p.userId === currentUser.id && p.status === 'approved')
-      .sort(
-        (a, b) =>
-          new Date(b.reviewedAt || b.createdAt).getTime() -
-          new Date(a.reviewedAt || a.createdAt).getTime()
-      );
-    return approved[0] || null;
-  }, [db.proofs, currentUser.id]);
-
-  // Platform latest approved withdrawal for members who haven't withdrawn yet
-  const latestCommunityWithdrawal = useMemo(() => {
-    const approved = db.withdrawals
-      .filter((w) => w.status === 'approved')
-      .sort(
-        (a, b) =>
-          new Date(b.reviewedAt || b.createdAt).getTime() -
-          new Date(a.reviewedAt || a.createdAt).getTime()
-      );
-    return approved[0] || null;
-  }, [db.withdrawals]);
-
-  const latestCommunityProof = useMemo(() => {
-    const approved = db.proofs
-      .filter((p) => p.status === 'approved')
-      .sort(
-        (a, b) =>
-          new Date(b.reviewedAt || b.createdAt).getTime() -
-          new Date(a.reviewedAt || a.createdAt).getTime()
-      );
-    return approved[0] || null;
-  }, [db.proofs]);
-
-  const hasPersonalWithdrawal = Boolean(latestUserWithdrawal) || currentUser.totalWithdrawn > 0;
-
   const builtPresetMessage = useMemo(() => {
     const platform = db.settings.platformName || 'Malika Project';
     const l1 = db.settings.level1Percent;
     const l2 = db.settings.level2Percent;
     const l3 = db.settings.level3Percent;
     const waBonus = db.settings.whatsappRewardAmount;
-    const payoutAmount =
-      latestUserWithdrawal?.netAmount ||
-      latestUserWithdrawal?.grossAmount ||
-      currentUser.totalWithdrawn;
 
     if (lang === 'urdu') {
-      const proofLine = hasPersonalWithdrawal
-        ? showExactAmounts && payoutAmount > 0
-          ? `✅ میں نے ${platform} سے Rs. ${payoutAmount.toLocaleString()} کا کامیاب وِدڈرا وصول کر لیا ہے!`
-          : `✅ میرا ${platform} پر تصدیق شدہ وِدڈرا پروف لائیو ہے!`
-        : dailyYield > 0 && showExactAmounts
-        ? `💎 میری روزانہ پلان آمدنی Rs. ${dailyYield.toLocaleString()} جاری ہے!`
-        : `🎁 جوائن کرنے پر فری Rs. ${waBonus} واٹس ایپ ریوارڈ اور روزانہ منافع حاصل کریں!`;
+      const highlightLine =
+        dailyYield > 0 && showExactAmounts
+          ? `💎 میرا روزانہ آٹو پلان منافع Rs. ${dailyYield.toLocaleString()} جاری ہے!`
+          : showExactAmounts
+          ? `🎁 جوائن کرنے پر فری Rs. ${waBonus} واٹس ایپ ریوارڈ اور روزانہ 24 گھنٹے آٹو منافع حاصل کریں!`
+          : `🎁 روزانہ 24 گھنٹے آٹو منافع اور واٹس ایپ جوائننگ بونس حاصل کریں!`;
 
       return [
         `👑 *${platform} — روزانہ آن لائن کمائی (پاکستان)*`,
-        `السلام علیکم! میرا نام *${currentUser.name}* ہے۔`,
-        proofLine,
+        `السلام علیکم! میں *${currentUser.name}* ہوں۔`,
+        highlightLine,
         ``,
         `💰 *3 لیول ٹیم کمیشن:*`,
         `• لیول 1: ${l1}% | لیول 2: ${l2}% | لیول 3: ${l3}%`,
-        `🏦 JazzCash اور EasyPaisa میں تیز وِدڈرا`,
+        `🏦 JazzCash اور EasyPaisa کی سہولت دستیاب ہے`,
         ``,
         `🎟️ میرا ریفرل کوڈ: *${currentUser.referralCode}*`,
-        `🔗 ابھی جوائن کریں:`,
+        `🔗 ابھی میرے لنک سے جوائن کریں:`,
         `${referralLink}`,
       ].join('\n');
     }
 
     if (lang === 'english') {
-      const proofLine = hasPersonalWithdrawal
-        ? showExactAmounts && payoutAmount > 0
-          ? `✅ Verified Withdrawal Proof: Just received Rs. ${payoutAmount.toLocaleString()} on ${platform}!`
-          : `✅ Verified Withdrawal Member on ${platform} — fast JazzCash & EasyPaisa payouts.`
-        : dailyYield > 0 && showExactAmounts
-        ? `💎 Earning Rs. ${dailyYield.toLocaleString()} daily automatically with my active plan!`
-        : `🎁 Claim Rs. ${waBonus} Free WhatsApp Channel Bonus + Automated 24h Plan Profits!`;
+      const highlightLine =
+        dailyYield > 0 && showExactAmounts
+          ? `💎 Earning Rs. ${dailyYield.toLocaleString()} daily automatically with my active plan!`
+          : showExactAmounts
+          ? `🎁 Claim Rs. ${waBonus} Free WhatsApp Channel Bonus + Automated 24h Plan Profits!`
+          : `🎁 Automated 24h Plan Returns + Free Welcome Perks on Signup!`;
 
       return [
-        `👑 *${platform} — Verified Daily Earning Hub*`,
+        `👑 *${platform} — Daily PKR Earning Partner Hub*`,
         `Hi, I'm *${currentUser.name}*.`,
-        proofLine,
+        highlightLine,
         ``,
         `🤝 *3-Level Team Commissions:*`,
         `Level 1: ${l1}% · Level 2: ${l2}% · Level 3: ${l3}%`,
-        `💳 Instant 24h Profit Cycles · JazzCash & EasyPaisa Withdrawals`,
+        `💳 24h Automated Profit Cycles · JazzCash & EasyPaisa Supported`,
         ``,
         `🎟️ Invite Code: *${currentUser.referralCode}*`,
         `🔗 Join directly via my invite link:`,
@@ -300,22 +253,21 @@ export const ShareEarnPosterModal: React.FC<ShareEarnPosterModalProps> = ({
     }
 
     // Roman Urdu (default WhatsApp viral message)
-    const proofLine = hasPersonalWithdrawal
-      ? showExactAmounts && payoutAmount > 0
-        ? `✅ Mera verified withdrawal Rs. ${payoutAmount.toLocaleString()} receive ho chuka hai!`
-        : `✅ Mera ${platform} account & withdrawal 100% verified aur active hai!`
-      : dailyYield > 0 && showExactAmounts
-      ? `💎 Meri daily plan earning Rs. ${dailyYield.toLocaleString()} har 24 ghantay me aa rahi hai!`
-      : `🎁 Free Rs. ${waBonus} WhatsApp Channel Bonus + Rozana Auto Profit Plans!`;
+    const highlightLine =
+      dailyYield > 0 && showExactAmounts
+        ? `💎 Meri daily plan income Rs. ${dailyYield.toLocaleString()} har 24 ghantay me auto add ho rahi hai!`
+        : showExactAmounts
+        ? `🎁 Free Rs. ${waBonus} WhatsApp Channel Bonus + Rozana Auto Profit Plans!`
+        : `🎁 Rozana 24 ghantay auto profit plans aur team rewards hasil karein!`;
 
     return [
       `👑 *${platform} — Rozana Earning Platform (Pakistan)*`,
       `Assalam-o-Alaikum! Main *${currentUser.name}* baat kar raha/rahi hoon.`,
-      proofLine,
+      highlightLine,
       ``,
       `💰 *3-Level Team Commission:*`,
       `• Level 1: ${l1}% | Level 2: ${l2}% | Level 3: ${l3}%`,
-      `🏦 JazzCash aur EasyPaisa se fast withdrawal`,
+      `🏦 JazzCash aur EasyPaisa se fast transaction`,
       ``,
       `🎟️ Mera Invite Code: *${currentUser.referralCode}*`,
       `🔗 Abhi mere link se join karein:`,
@@ -324,16 +276,13 @@ export const ShareEarnPosterModal: React.FC<ShareEarnPosterModalProps> = ({
   }, [
     currentUser.name,
     currentUser.referralCode,
-    currentUser.totalWithdrawn,
     dailyYield,
     db.settings.level1Percent,
     db.settings.level2Percent,
     db.settings.level3Percent,
     db.settings.platformName,
     db.settings.whatsappRewardAmount,
-    hasPersonalWithdrawal,
     lang,
-    latestUserWithdrawal,
     referralLink,
     showExactAmounts,
   ]);
@@ -362,87 +311,101 @@ export const ShareEarnPosterModal: React.FC<ShareEarnPosterModalProps> = ({
       const isEmerald = theme === 'emerald';
       const palette = isEmerald
         ? {
-            bgTop: '#04251D',
-            bgMid: '#093B2F',
-            bgBot: '#150622',
-            glowA: 'rgba(16, 185, 129, 0.28)',
-            glowB: 'rgba(250, 204, 21, 0.22)',
-            cardBg: 'rgba(4, 28, 22, 0.88)',
-            subCardBg: 'rgba(3, 21, 16, 0.92)',
+            bgTop: '#031E17',
+            bgMid: '#0A3E30',
+            bgBot: '#091B17',
+            glowA: 'rgba(16, 185, 129, 0.32)',
+            glowB: 'rgba(250, 204, 21, 0.24)',
+            cardBg: 'rgba(4, 28, 22, 0.90)',
+            subCardBg: 'rgba(3, 19, 15, 0.95)',
             gold: '#FDE047',
             goldSoft: '#FEF08A',
-            accent: '#34D399',
             mutedText: '#D1FAE5',
+            accentText: '#6EE7B7',
           }
         : {
-            bgTop: '#160330',
-            bgMid: '#2D0A5B',
-            bgBot: '#0E021F',
-            glowA: 'rgba(168, 85, 247, 0.30)',
-            glowB: 'rgba(253, 230, 138, 0.22)',
+            bgTop: '#14022B',
+            bgMid: '#310B66',
+            bgBot: '#0D021E',
+            glowA: 'rgba(168, 85, 247, 0.34)',
+            glowB: 'rgba(253, 230, 138, 0.24)',
             cardBg: 'rgba(24, 5, 53, 0.90)',
-            subCardBg: 'rgba(16, 3, 38, 0.94)',
+            subCardBg: 'rgba(15, 3, 35, 0.95)',
             gold: '#FDE68A',
             goldSoft: '#FEF3C7',
-            accent: '#34D399',
             mutedText: '#E9D5FF',
+            accentText: '#6EE7B7',
           };
 
-      // 1. Background gradient
+      // 1. Luxury Gradient Canvas
       const bgGrad = ctx.createLinearGradient(0, 0, W, H);
       bgGrad.addColorStop(0, palette.bgTop);
-      bgGrad.addColorStop(0.55, palette.bgMid);
+      bgGrad.addColorStop(0.5, palette.bgMid);
       bgGrad.addColorStop(1, palette.bgBot);
       ctx.fillStyle = bgGrad;
       ctx.fillRect(0, 0, W, H);
 
-      // Ambient royal radial glows
-      const glowTop = ctx.createRadialGradient(180, 160, 20, 180, 160, 520);
+      // Ambient royal radial halos
+      const glowTop = ctx.createRadialGradient(W / 2, 160, 20, W / 2, 160, 560);
       glowTop.addColorStop(0, palette.glowA);
       glowTop.addColorStop(1, 'rgba(0,0,0,0)');
       ctx.fillStyle = glowTop;
       ctx.fillRect(0, 0, W, H);
 
-      const glowBot = ctx.createRadialGradient(W - 140, H - 220, 20, W - 140, H - 220, 560);
+      const glowBot = ctx.createRadialGradient(W - 140, H - 240, 20, W - 140, H - 240, 540);
       glowBot.addColorStop(0, palette.glowB);
       glowBot.addColorStop(1, 'rgba(0,0,0,0)');
       ctx.fillStyle = glowBot;
       ctx.fillRect(0, 0, W, H);
 
-      // Outer & inner luxury border frame
+      // Subtle diagonal architectural sheen lines
+      ctx.save();
+      ctx.strokeStyle = 'rgba(253, 230, 138, 0.045)';
+      ctx.lineWidth = 2;
+      for (let i = -H; i < W + H; i += 90) {
+        ctx.beginPath();
+        ctx.moveTo(i, 0);
+        ctx.lineTo(i - 420, H);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // Double luxury golden border frame + diamond corner accents
       const frameGrad = ctx.createLinearGradient(0, 0, W, H);
       frameGrad.addColorStop(0, '#FEF08A');
       frameGrad.addColorStop(0.5, '#F59E0B');
       frameGrad.addColorStop(1, '#FDE68A');
       strokeRoundedRect(ctx, 28, 28, W - 56, H - 56, 40, frameGrad, 4);
       strokeRoundedRect(ctx, 44, 44, W - 88, H - 88, 30, 'rgba(253, 230, 138, 0.25)', 1.5);
+      drawDiamond(ctx, 44, 44, 8, palette.gold);
+      drawDiamond(ctx, W - 44, 44, 8, palette.gold);
+      drawDiamond(ctx, 44, H - 44, 8, palette.gold);
+      drawDiamond(ctx, W - 44, H - 44, 8, palette.gold);
 
-      // Load logo & optional proof thumbnail cleanly
+      // Load Logo & Scannable Referral QR Code in parallel
       const logoSrc = getCachedAssetSrc(OFFICIAL_LOGO_PATH);
-      const rawLogoImg = await loadImageSafe(logoSrc, true);
+      const [rawLogoImg, qrDataUrl] = await Promise.all([
+        loadImageSafe(logoSrc, true),
+        QRCode.toDataURL(referralLink, {
+          width: 240,
+          margin: 1,
+          color: {
+            dark: '#190433',
+            light: '#FFFFFF',
+          },
+        }).catch(() => ''),
+      ]);
       const safeLogoImg =
         rawLogoImg && isImageSafeForCanvasExport(rawLogoImg) ? rawLogoImg : null;
-
-      const proofCandidateUrl =
-        latestUserProof?.screenshotUrl ||
-        (includeCommunityProof && !hasPersonalWithdrawal
-          ? latestCommunityProof?.screenshotUrl || ''
-          : '');
-      let safeProofImg: HTMLImageElement | null = null;
-      if (proofCandidateUrl) {
-        const rawProof = await loadImageSafe(getCachedAssetSrc(proofCandidateUrl), true);
-        if (rawProof && isImageSafeForCanvasExport(rawProof)) {
-          safeProofImg = rawProof;
-        }
-      }
+      const safeQrImg = qrDataUrl ? await loadImageSafe(qrDataUrl, false) : null;
 
       // 2. Top Brand Header
-      const headerY = 80;
+      const headerY = 78;
       const logoSize = 98;
       const logoX = 76;
       ctx.save();
       ctx.beginPath();
-      ctx.arc(logoX + logoSize / 2, headerY + logoSize / 2, logoSize / 2 + 4, 0, Math.PI * 2);
+      ctx.arc(logoX + logoSize / 2, headerY + logoSize / 2, logoSize / 2 + 5, 0, Math.PI * 2);
       ctx.fillStyle = frameGrad;
       ctx.fill();
       ctx.beginPath();
@@ -470,221 +433,149 @@ export const ShareEarnPosterModal: React.FC<ShareEarnPosterModalProps> = ({
 
       ctx.fillStyle = palette.mutedText;
       ctx.font = '600 22px system-ui, -apple-system, sans-serif';
-      ctx.fillText('Official Member Share Card · Pakistan', 198, headerY + 82);
+      ctx.fillText('Official VIP Earning Hub · Pakistan', 198, headerY + 82);
 
-      // Right Pakistan Trust Stamp
-      fillRoundedRect(ctx, W - 266, headerY + 18, 190, 56, 16, 'rgba(6, 95, 70, 0.9)');
-      strokeRoundedRect(ctx, W - 266, headerY + 18, 190, 56, 16, 'rgba(52, 211, 153, 0.7)', 2);
+      // Right Trust Stamp
+      fillRoundedRect(ctx, W - 266, headerY + 18, 190, 56, 16, 'rgba(6, 95, 70, 0.92)');
+      strokeRoundedRect(ctx, W - 266, headerY + 18, 190, 56, 16, 'rgba(52, 211, 153, 0.72)', 2);
       ctx.fillStyle = '#ECFDF5';
       ctx.font = '800 20px system-ui, -apple-system, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('PKR · VERIFIED', W - 171, headerY + 53);
+      ctx.fillText('PKR · OFFICIAL', W - 171, headerY + 53);
 
       // Hairline divider
       ctx.strokeStyle = 'rgba(253, 230, 138, 0.22)';
       ctx.lineWidth = 1.5;
       ctx.beginPath();
-      ctx.moveTo(76, 210);
-      ctx.lineTo(W - 76, 210);
+      ctx.moveTo(76, 206);
+      ctx.lineTo(W - 76, 206);
       ctx.stroke();
 
-      // 3. Invited By / User Identity Section
+      // 3. Invited By / VIP Partner Identity Section
       ctx.textAlign = 'left';
       ctx.fillStyle = palette.goldSoft;
       ctx.font = '700 21px system-ui, -apple-system, sans-serif';
-      ctx.fillText('INVITED BY VERIFIED PARTNER', 76, 258);
+      ctx.fillText('SPECIAL TEAM INVITATION BY', 76, 254);
 
       ctx.fillStyle = '#FFFFFF';
       ctx.font = '800 54px system-ui, -apple-system, sans-serif';
       const displayNameLines = wrapCanvasText(ctx, currentUser.name || 'Malika Member', W - 400);
       const renderedName = displayNameLines[0] || 'Malika Member';
-      ctx.fillText(renderedName, 76, 322);
+      ctx.fillText(renderedName, 76, 316);
 
-      // Member code tag on the right of identity row
-      fillRoundedRect(ctx, W - 310, 260, 234, 72, 18, palette.subCardBg);
-      strokeRoundedRect(ctx, W - 310, 260, 234, 72, 18, 'rgba(253, 230, 138, 0.45)', 2);
+      ctx.fillStyle = palette.mutedText;
+      ctx.font = '600 22px system-ui, -apple-system, sans-serif';
+      ctx.fillText('Join my team & earn automated daily profits in PKR', 76, 354);
+
+      // Partner Code box on right
+      fillRoundedRect(ctx, W - 310, 250, 234, 86, 20, palette.subCardBg);
+      strokeRoundedRect(ctx, W - 310, 250, 234, 86, 20, 'rgba(253, 230, 138, 0.5)', 2);
       ctx.textAlign = 'center';
       ctx.fillStyle = palette.mutedText;
       ctx.font = '600 17px system-ui, -apple-system, sans-serif';
-      ctx.fillText('PARTNER ID', W - 193, 286);
+      ctx.fillText('PARTNER CODE', W - 193, 280);
       ctx.fillStyle = palette.gold;
-      ctx.font = '800 28px ui-monospace, SFMono-Regular, monospace';
+      ctx.font = '800 30px ui-monospace, SFMono-Regular, monospace';
       ctx.fillText(currentUser.referralCode, W - 193, 318);
 
-      // 4. Center Proof & Earnings Showcase Card
+      // 4. Center Earning & Platform Highlights Card (Zero Withdrawal Proofs)
       const cardX = 76;
-      const cardY = 368;
+      const cardY = 386;
       const cardW = W - 152;
-      const cardH = 420;
+      const cardH = 388;
 
       fillRoundedRect(ctx, cardX, cardY, cardW, cardH, 30, palette.cardBg);
-      strokeRoundedRect(ctx, cardX, cardY, cardW, cardH, 30, 'rgba(253, 230, 138, 0.5)', 2.5);
+      strokeRoundedRect(ctx, cardX, cardY, cardW, cardH, 30, 'rgba(253, 230, 138, 0.52)', 2.5);
 
-      const textColW = safeProofImg ? cardW - 280 : cardW - 72;
-
-      // Top Proof Headline inside card
+      // Top highlight pill inside center card
       ctx.textAlign = 'left';
-      if (hasPersonalWithdrawal) {
-        fillRoundedRect(ctx, cardX + 36, cardY + 32, 340, 44, 12, 'rgba(16, 185, 129, 0.20)');
-        strokeRoundedRect(ctx, cardX + 36, cardY + 32, 340, 44, 12, 'rgba(52, 211, 153, 0.65)', 1.5);
-        ctx.fillStyle = '#6EE7B7';
-        ctx.font = '800 20px system-ui, -apple-system, sans-serif';
-        ctx.fillText('✓  VERIFIED WITHDRAWAL PROOF', cardX + 54, cardY + 61);
-
-        const mainPayout =
-          latestUserWithdrawal?.netAmount ||
-          latestUserWithdrawal?.grossAmount ||
-          currentUser.totalWithdrawn;
+      if (dailyYield > 0 && showExactAmounts) {
+        fillRoundedRect(ctx, cardX + 36, cardY + 30, 345, 42, 12, 'rgba(250, 204, 21, 0.16)');
+        strokeRoundedRect(ctx, cardX + 36, cardY + 30, 345, 42, 12, 'rgba(253, 230, 138, 0.55)', 1.5);
+        ctx.fillStyle = palette.gold;
+        ctx.font = '800 19px system-ui, -apple-system, sans-serif';
+        ctx.fillText('★  ACTIVE DAILY PLAN EARNING', cardX + 54, cardY + 58);
 
         ctx.fillStyle = palette.gold;
         ctx.font = '900 72px system-ui, -apple-system, sans-serif';
-        ctx.fillText(
-          showExactAmounts && mainPayout > 0
-            ? `Rs. ${mainPayout.toLocaleString()}`
-            : 'PAYOUT VERIFIED',
-          cardX + 36,
-          cardY + 165
-        );
+        ctx.fillText(`Rs. ${dailyYield.toLocaleString()} / 24h`, cardX + 36, cardY + 158);
 
-        const methodLabel = latestUserWithdrawal?.methodName || currentUser.boundMethodName || 'JazzCash / EasyPaisa';
-        const dateLabel = formatShortDate(
-          latestUserWithdrawal?.reviewedAt || latestUserWithdrawal?.createdAt
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = '700 24px system-ui, -apple-system, sans-serif';
+        ctx.fillText(
+          `${activeUserPlans.length} Active Royal Plan${activeUserPlans.length === 1 ? '' : 's'} · Automated 24-Hour Income`,
+          cardX + 36,
+          cardY + 202
+        );
+      } else {
+        fillRoundedRect(ctx, cardX + 36, cardY + 30, 355, 42, 12, 'rgba(16, 185, 129, 0.18)');
+        strokeRoundedRect(ctx, cardX + 36, cardY + 30, 355, 42, 12, 'rgba(52, 211, 153, 0.55)', 1.5);
+        ctx.fillStyle = palette.accentText;
+        ctx.font = '800 19px system-ui, -apple-system, sans-serif';
+        ctx.fillText('★  DAILY AUTO EARNING PLATFORM', cardX + 54, cardY + 58);
+
+        ctx.fillStyle = palette.gold;
+        ctx.font = '900 64px system-ui, -apple-system, sans-serif';
+        ctx.fillText(
+          showExactAmounts
+            ? `Free Rs. ${db.settings.whatsappRewardAmount} Bonus`
+            : 'Daily PKR Auto Income',
+          cardX + 36,
+          cardY + 154
         );
 
         ctx.fillStyle = '#FFFFFF';
-        ctx.font = '700 25px system-ui, -apple-system, sans-serif';
-        ctx.fillText(`Received via ${methodLabel} · ${dateLabel}`, cardX + 36, cardY + 214);
-      } else {
-        const badgeLabel =
-          includeCommunityProof && latestCommunityWithdrawal
-            ? '✓  VERIFIED PLATFORM PAYOUTS LIVE'
-            : '★  ACTIVE EARNING PARTNER CARD';
-
-        fillRoundedRect(ctx, cardX + 36, cardY + 32, 410, 44, 12, 'rgba(250, 204, 21, 0.16)');
-        strokeRoundedRect(ctx, cardX + 36, cardY + 32, 410, 44, 12, 'rgba(253, 230, 138, 0.55)', 1.5);
-        ctx.fillStyle = palette.gold;
-        ctx.font = '800 20px system-ui, -apple-system, sans-serif';
-        ctx.fillText(badgeLabel, cardX + 54, cardY + 61);
-
-        if (dailyYield > 0 && showExactAmounts) {
-          ctx.fillStyle = '#FFFFFF';
-          ctx.font = '900 66px system-ui, -apple-system, sans-serif';
-          ctx.fillText(`Rs. ${dailyYield.toLocaleString()} / 24h`, cardX + 36, cardY + 162);
-          ctx.fillStyle = palette.mutedText;
-          ctx.font = '700 24px system-ui, -apple-system, sans-serif';
-          ctx.fillText(
-            `Active Daily Plan Income · ${activeUserPlans.length} Active Plan${activeUserPlans.length === 1 ? '' : 's'}`,
-            cardX + 36,
-            cardY + 208
-          );
-        } else {
-          ctx.fillStyle = palette.gold;
-          ctx.font = '900 58px system-ui, -apple-system, sans-serif';
-          ctx.fillText(
-            `Free Rs. ${db.settings.whatsappRewardAmount} Bonus`,
-            cardX + 36,
-            cardY + 158
-          );
-          ctx.fillStyle = '#FFFFFF';
-          ctx.font = '700 25px system-ui, -apple-system, sans-serif';
-          ctx.fillText(
-            'Daily Auto Plan Profits · Fast JazzCash & EasyPaisa Withdrawals',
-            cardX + 36,
-            cardY + 208
-          );
-        }
+        ctx.font = '700 24px system-ui, -apple-system, sans-serif';
+        ctx.fillText(
+          'Automated 24h Plan Profits · 3-Level Team Commissions · Spin Rewards',
+          cardX + 36,
+          cardY + 200
+        );
       }
 
-      // 2 sub-metric mini boxes inside center card
-      const miniBoxY = cardY + 252;
-      const miniBoxW = (textColW - 24) / 2;
-      const miniBoxH = 128;
+      // 3 Benefit Pillars Row inside center card
+      const pillarY = cardY + 234;
+      const pillarGap = 18;
+      const pillarW = (cardW - 72 - pillarGap * 2) / 3;
+      const pillarH = 122;
 
-      // Sub box 1
-      fillRoundedRect(ctx, cardX + 36, miniBoxY, miniBoxW, miniBoxH, 20, palette.subCardBg);
-      strokeRoundedRect(ctx, cardX + 36, miniBoxY, miniBoxW, miniBoxH, 20, 'rgba(253, 230, 138, 0.25)', 1.5);
-      ctx.fillStyle = palette.mutedText;
-      ctx.font = '600 20px system-ui, -apple-system, sans-serif';
-      ctx.fillText(
-        hasPersonalWithdrawal ? 'TOTAL WITHDRAWN' : 'RECENT PLATFORM PAYOUT',
-        cardX + 58,
-        miniBoxY + 44
-      );
-      ctx.fillStyle = '#6EE7B7';
-      ctx.font = '800 34px system-ui, -apple-system, sans-serif';
-      const box1Value = hasPersonalWithdrawal
-        ? showExactAmounts
-          ? `Rs. ${currentUser.totalWithdrawn.toLocaleString()}`
-          : 'Verified Member'
-        : includeCommunityProof && latestCommunityWithdrawal
-        ? `Rs. ${latestCommunityWithdrawal.netAmount.toLocaleString()} Paid`
-        : `Rs. ${db.settings.minWithdrawal.toLocaleString()} Min`;
-      ctx.fillText(box1Value, cardX + 58, miniBoxY + 95);
+      const pillars = [
+        {
+          kicker: 'WELCOME PERK',
+          title: showExactAmounts
+            ? `Rs. ${db.settings.whatsappRewardAmount} Free`
+            : 'WhatsApp Bonus',
+          color: palette.gold,
+        },
+        {
+          kicker: 'PROFIT CYCLE',
+          title: 'Every 24 Hours',
+          color: '#FFFFFF',
+        },
+        {
+          kicker: 'PK GATEWAYS',
+          title: 'JazzCash · EasyPaisa',
+          color: palette.accentText,
+        },
+      ];
 
-      // Sub box 2
-      const box2X = cardX + 36 + miniBoxW + 24;
-      fillRoundedRect(ctx, box2X, miniBoxY, miniBoxW, miniBoxH, 20, palette.subCardBg);
-      strokeRoundedRect(ctx, box2X, miniBoxY, miniBoxW, miniBoxH, 20, 'rgba(253, 230, 138, 0.25)', 1.5);
-      ctx.fillStyle = palette.mutedText;
-      ctx.font = '600 20px system-ui, -apple-system, sans-serif';
-      ctx.fillText(
-        showExactAmounts && currentUser.totalEarned > 0 ? 'TOTAL EARNED' : 'WHATSAPP BONUS',
-        box2X + 22,
-        miniBoxY + 44
-      );
-      ctx.fillStyle = palette.gold;
-      ctx.font = '800 34px system-ui, -apple-system, sans-serif';
-      const box2Value =
-        showExactAmounts && currentUser.totalEarned > 0
-          ? `Rs. ${currentUser.totalEarned.toLocaleString()}`
-          : `Rs. ${db.settings.whatsappRewardAmount} Free`;
-      ctx.fillText(box2Value, box2X + 22, miniBoxY + 95);
+      pillars.forEach((p, idx) => {
+        const px = cardX + 36 + idx * (pillarW + pillarGap);
+        fillRoundedRect(ctx, px, pillarY, pillarW, pillarH, 18, palette.subCardBg);
+        strokeRoundedRect(ctx, px, pillarY, pillarW, pillarH, 18, 'rgba(253, 230, 138, 0.25)', 1.5);
 
-      // Proof Screenshot Preview Thumbnail (if available and non-tainting)
-      if (safeProofImg) {
-        const thumbW = 200;
-        const thumbH = 344;
-        const thumbX = cardX + cardW - thumbW - 36;
-        const thumbY = cardY + 36;
+        ctx.textAlign = 'left';
+        ctx.fillStyle = palette.mutedText;
+        ctx.font = '700 17px system-ui, -apple-system, sans-serif';
+        ctx.fillText(p.kicker, px + 20, pillarY + 42);
 
-        ctx.save();
-        drawRoundedRectPath(ctx, thumbX, thumbY, thumbW, thumbH, 20);
-        ctx.clip();
-        // Cover crop draw
-        const imgRatio = safeProofImg.width / Math.max(1, safeProofImg.height);
-        const boxRatio = thumbW / thumbH;
-        let dw = thumbW;
-        let dh = thumbH;
-        let dx = thumbX;
-        let dy = thumbY;
-        if (imgRatio > boxRatio) {
-          dh = thumbH;
-          dw = thumbH * imgRatio;
-          dx = thumbX - (dw - thumbW) / 2;
-        } else {
-          dw = thumbW;
-          dh = thumbW / imgRatio;
-          dy = thumbY - (dh - thumbH) / 2;
-        }
-        ctx.drawImage(safeProofImg, dx, dy, dw, dh);
-
-        // Bottom scrim + verified caption
-        const scrim = ctx.createLinearGradient(0, thumbY + thumbH - 90, 0, thumbY + thumbH);
-        scrim.addColorStop(0, 'rgba(0,0,0,0)');
-        scrim.addColorStop(1, 'rgba(0,0,0,0.88)');
-        ctx.fillStyle = scrim;
-        ctx.fillRect(thumbX, thumbY + thumbH - 90, thumbW, 90);
-        ctx.restore();
-
-        strokeRoundedRect(ctx, thumbX, thumbY, thumbW, thumbH, 20, 'rgba(52, 211, 153, 0.85)', 3);
-        ctx.textAlign = 'center';
-        ctx.fillStyle = '#6EE7B7';
-        ctx.font = '800 18px system-ui, -apple-system, sans-serif';
-        ctx.fillText('PAID RECEIPT', thumbX + thumbW / 2, thumbY + thumbH - 20);
-      }
+        ctx.fillStyle = p.color;
+        ctx.font = '800 24px system-ui, -apple-system, sans-serif';
+        ctx.fillText(p.title, px + 20, pillarY + 86);
+      });
 
       // 5. 3-Level Team Commission Strip
-      const tierY = 824;
+      const tierY = 804;
       const tierGap = 22;
       const tierW = (W - 152 - tierGap * 2) / 3;
       const tiers = [
@@ -700,7 +591,7 @@ export const ShareEarnPosterModal: React.FC<ShareEarnPosterModalProps> = ({
           tx,
           tierY,
           tierW,
-          132,
+          134,
           24,
           tier.highlight ? 'rgba(250, 204, 21, 0.14)' : palette.cardBg
         );
@@ -709,7 +600,7 @@ export const ShareEarnPosterModal: React.FC<ShareEarnPosterModalProps> = ({
           tx,
           tierY,
           tierW,
-          132,
+          134,
           24,
           tier.highlight ? palette.gold : 'rgba(253, 230, 138, 0.30)',
           tier.highlight ? 2.5 : 1.5
@@ -721,13 +612,13 @@ export const ShareEarnPosterModal: React.FC<ShareEarnPosterModalProps> = ({
         ctx.fillText(tier.label, tx + tierW / 2, tierY + 46);
 
         ctx.fillStyle = tier.highlight ? palette.gold : '#FFFFFF';
-        ctx.font = '900 46px system-ui, -apple-system, sans-serif';
-        ctx.fillText(tier.pct, tx + tierW / 2, tierY + 104);
+        ctx.font = '900 48px system-ui, -apple-system, sans-serif';
+        ctx.fillText(tier.pct, tx + tierW / 2, tierY + 106);
       });
 
-      // 6. Bottom Gold Invite Link & Referral Code Ticket
-      const ticketY = 992;
-      const ticketH = 278;
+      // 6. Bottom Gold VIP Invite Ticket with Scannable QR Code + Code + Link
+      const ticketY = 970;
+      const ticketH = 304;
       const goldTicket = ctx.createLinearGradient(76, ticketY, W - 76, ticketY + ticketH);
       goldTicket.addColorStop(0, '#F59E0B');
       goldTicket.addColorStop(0.5, '#FDE047');
@@ -736,35 +627,51 @@ export const ShareEarnPosterModal: React.FC<ShareEarnPosterModalProps> = ({
       fillRoundedRect(ctx, 76, ticketY, W - 152, ticketH, 30, goldTicket);
       strokeRoundedRect(ctx, 76, ticketY, W - 152, ticketH, 30, '#FEF9C3', 3);
 
-      // Left dark code pill
-      fillRoundedRect(ctx, 108, ticketY + 32, 340, 132, 22, '#1A0536');
-      ctx.textAlign = 'center';
+      // Left White-Framed Scannable QR Box
+      const qrBoxX = 104;
+      const qrBoxY = ticketY + 26;
+      const qrBoxSize = 186;
+      fillRoundedRect(ctx, qrBoxX, qrBoxY, qrBoxSize, qrBoxSize, 20, '#FFFFFF');
+      strokeRoundedRect(ctx, qrBoxX, qrBoxY, qrBoxSize, qrBoxSize, 20, '#1A0536', 3);
+      if (safeQrImg) {
+        ctx.drawImage(safeQrImg, qrBoxX + 10, qrBoxY + 10, qrBoxSize - 20, qrBoxSize - 20);
+      } else {
+        ctx.fillStyle = '#190433';
+        ctx.font = '800 22px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('JOIN NOW', qrBoxX + qrBoxSize / 2, qrBoxY + qrBoxSize / 2);
+      }
+
+      // Dark Invite Code Box next to QR
+      const infoX = qrBoxX + qrBoxSize + 24;
+      const infoW = W - 104 - infoX;
+      fillRoundedRect(ctx, infoX, ticketY + 26, infoW, 110, 20, '#1A0536');
+      ctx.textAlign = 'left';
       ctx.fillStyle = '#E9D5FF';
-      ctx.font = '700 20px system-ui, -apple-system, sans-serif';
-      ctx.fillText('USE INVITE CODE', 278, ticketY + 74);
+      ctx.font = '700 18px system-ui, -apple-system, sans-serif';
+      ctx.fillText('USE INVITE CODE ON SIGNUP', infoX + 24, ticketY + 60);
+
       ctx.fillStyle = '#FDE047';
       ctx.font = '900 44px ui-monospace, SFMono-Regular, monospace';
-      ctx.fillText(currentUser.referralCode, 278, ticketY + 132);
+      ctx.fillText(currentUser.referralCode, infoX + 24, ticketY + 112);
 
-      // Right Join Callout
-      ctx.textAlign = 'left';
+      // Call to action line next to QR
       ctx.fillStyle = '#190433';
-      ctx.font = '900 38px system-ui, -apple-system, sans-serif';
-      ctx.fillText('Join & Earn Daily in PKR', 478, ticketY + 78);
+      ctx.font = '900 32px system-ui, -apple-system, sans-serif';
+      ctx.fillText('Scan QR or Tap Link to Join', infoX, ticketY + 178);
 
-      ctx.fillStyle = '#2E0959';
-      ctx.font = '700 23px system-ui, -apple-system, sans-serif';
-      ctx.fillText('JazzCash · EasyPaisa · Fast Payouts', 478, ticketY + 120);
+      ctx.fillStyle = '#330A61';
+      ctx.font = '700 20px system-ui, -apple-system, sans-serif';
+      ctx.fillText(`Team Leader: ${renderedName}`, infoX, ticketY + 210);
 
-      // Referral link strip inside bottom of ticket
-      fillRoundedRect(ctx, 108, ticketY + 186, W - 216, 60, 16, 'rgba(25, 4, 51, 0.92)');
+      // Referral URL bottom pill inside ticket
+      fillRoundedRect(ctx, 104, ticketY + 226, W - 208, 54, 15, 'rgba(25, 4, 51, 0.94)');
       ctx.fillStyle = '#FFFFFF';
-      ctx.font = '700 23px ui-monospace, SFMono-Regular, monospace';
+      ctx.font = '700 22px ui-monospace, SFMono-Regular, monospace';
       ctx.textAlign = 'center';
-      const linkText = referralLink.length > 54 ? `${referralLink.slice(0, 51)}...` : referralLink;
-      ctx.fillText(linkText, W / 2, ticketY + 224);
+      const linkText = referralLink.length > 56 ? `${referralLink.slice(0, 53)}...` : referralLink;
+      ctx.fillText(linkText, W / 2, ticketY + 261);
 
-      // Export cleanly
       try {
         const dataUrl = canvas.toDataURL('image/png');
         setPosterUrl(dataUrl);
@@ -775,7 +682,6 @@ export const ShareEarnPosterModal: React.FC<ShareEarnPosterModalProps> = ({
           }, 'image/png');
         });
       } catch {
-        // Safety fallback if any unexpected taint occurs
         posterBlobRef.current = null;
       }
     } finally {
@@ -783,25 +689,15 @@ export const ShareEarnPosterModal: React.FC<ShareEarnPosterModalProps> = ({
     }
   }, [
     activeUserPlans.length,
-    currentUser.boundMethodName,
     currentUser.name,
     currentUser.referralCode,
-    currentUser.totalEarned,
-    currentUser.totalWithdrawn,
     dailyYield,
     db.settings.level1Percent,
     db.settings.level2Percent,
     db.settings.level3Percent,
-    db.settings.minWithdrawal,
     db.settings.platformName,
     db.settings.whatsappRewardAmount,
-    hasPersonalWithdrawal,
-    includeCommunityProof,
     isOpen,
-    latestCommunityProof?.screenshotUrl,
-    latestCommunityWithdrawal,
-    latestUserProof?.screenshotUrl,
-    latestUserWithdrawal,
     referralLink,
     showExactAmounts,
     theme,
@@ -872,7 +768,6 @@ export const ShareEarnPosterModal: React.FC<ShareEarnPosterModalProps> = ({
   const handleOneTapShare = async () => {
     setIsSharingNative(true);
     try {
-      // Copy message in parallel so user always has text ready even if target app ignores text when sharing an image
       try {
         await navigator.clipboard?.writeText(activeMessage);
       } catch {
@@ -917,15 +812,13 @@ export const ShareEarnPosterModal: React.FC<ShareEarnPosterModalProps> = ({
         return;
       }
 
-      // Desktop fallback: download poster + copy message cleanly without window.open
       handleDownloadPoster();
       showToast({
         type: 'info',
         title: 'Poster Saved & Message Copied',
-        message: 'Now tap Open WhatsApp below to post your status or send to groups.',
+        message: 'Now tap Send on WhatsApp to share with your status or groups.',
       });
     } catch (err) {
-      // User cancelling native share sheet throws AbortError; ignore silently
       if (err instanceof Error && err.name === 'AbortError') {
         return;
       }
@@ -951,7 +844,7 @@ export const ShareEarnPosterModal: React.FC<ShareEarnPosterModalProps> = ({
         <div className="sticky top-0 z-20 px-4 sm:px-6 py-3.5 bg-[#1B0539]/95 backdrop-blur-md border-b border-[#FDE68A]/25 flex items-center justify-between gap-3">
           <div className="min-w-0">
             <p className="text-[11px] font-bold text-[#FDE68A] truncate">
-              Share &amp; Earn · 1-Click Poster Studio
+              Share &amp; Earn · VIP Invite Poster Studio
             </p>
             <h2 className="font-display text-base sm:text-xl font-extrabold text-white truncate">
               WhatsApp Status &amp; Group Share Card
@@ -974,7 +867,7 @@ export const ShareEarnPosterModal: React.FC<ShareEarnPosterModalProps> = ({
           <div className="lg:col-span-5 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-bold text-purple-200">
-                Live Poster Preview · 1080×1350 PNG
+                VIP Poster · QR + Code + Link
               </span>
               <div className="flex items-center gap-1 p-1 rounded-xl bg-[#110225] border border-[#FDE68A]/25">
                 <button
@@ -1013,7 +906,7 @@ export const ShareEarnPosterModal: React.FC<ShareEarnPosterModalProps> = ({
                 <div className="text-center p-6 space-y-2">
                   <p className="text-sm font-bold text-[#FDE68A]">Preparing Poster...</p>
                   <p className="text-xs text-purple-200/80">
-                    Rendering your name, proof, and referral card
+                    Rendering your name, QR code, and referral link
                   </p>
                 </div>
               )}
@@ -1026,8 +919,8 @@ export const ShareEarnPosterModal: React.FC<ShareEarnPosterModalProps> = ({
               )}
             </div>
 
-            {/* Poster Privacy & Proof Toggles */}
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-1">
+            {/* Privacy Option */}
+            <div className="flex items-center justify-between gap-2 text-xs pt-1">
               <label className="flex items-center gap-2 cursor-pointer select-none text-purple-100">
                 <input
                   type="checkbox"
@@ -1035,20 +928,8 @@ export const ShareEarnPosterModal: React.FC<ShareEarnPosterModalProps> = ({
                   onChange={(e) => setShowExactAmounts(e.target.checked)}
                   className="w-4 h-4 accent-amber-400 rounded cursor-pointer"
                 />
-                <span>Show Exact Rs. Amount</span>
+                <span>Show Daily Plan / Bonus Rs. Amount</span>
               </label>
-
-              {!hasPersonalWithdrawal && (latestCommunityWithdrawal || latestCommunityProof) && (
-                <label className="flex items-center gap-2 cursor-pointer select-none text-purple-100">
-                  <input
-                    type="checkbox"
-                    checked={includeCommunityProof}
-                    onChange={(e) => setIncludeCommunityProof(e.target.checked)}
-                    className="w-4 h-4 accent-emerald-400 rounded cursor-pointer"
-                  />
-                  <span>Include Platform Proof</span>
-                </label>
-              )}
             </div>
           </div>
 
@@ -1058,7 +939,7 @@ export const ShareEarnPosterModal: React.FC<ShareEarnPosterModalProps> = ({
             <div className="rounded-2xl border border-[#FDE68A]/25 bg-[#14042B]/85 p-3.5 space-y-2">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <span className="text-xs font-bold text-[#FDE68A]">
-                  Your Referral Code &amp; Link Included
+                  Your Invite Code &amp; Scannable QR Included
                 </span>
                 <button
                   type="button"
@@ -1071,10 +952,8 @@ export const ShareEarnPosterModal: React.FC<ShareEarnPosterModalProps> = ({
               <p className="font-mono text-[11px] sm:text-xs text-purple-100 break-all">
                 {referralLink}
               </p>
-              <p className="text-[11px] text-purple-200/80 tabular-nums">
-                {hasPersonalWithdrawal
-                  ? `Showing your verified withdrawal proof${latestUserWithdrawal?.netAmount ? ` (Rs. ${latestUserWithdrawal.netAmount.toLocaleString()})` : ''}`
-                  : 'Tip: Once your withdrawal is approved, your personal payout receipt appears automatically on this card.'}
+              <p className="text-[11px] text-purple-200/80">
+                Clean team invite poster with your name, scannable QR, 3-level commission rates, and referral link.
               </p>
             </div>
 

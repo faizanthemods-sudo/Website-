@@ -11,6 +11,7 @@ import {
   TeamPngIcon,
   type TeamPngIconKey,
 } from './RoyalIcons';
+import { ShareEarnPosterModal } from './ShareEarnPosterModal';
 import { showToast } from './ToastPortal';
 
 interface TeamPageProps {
@@ -60,6 +61,7 @@ export const TeamPage: React.FC<TeamPageProps> = ({ db, currentUser, screenPrefs
   const [qrLoading, setQrLoading] = useState(false);
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [selectedMember, setSelectedMember] = useState<User | null>(null);
+  const [showSharePosterModal, setShowSharePosterModal] = useState(false);
 
   const qrTimerRef = useRef<number | null>(null);
   const linkCopiedTimerRef = useRef<number | null>(null);
@@ -265,6 +267,30 @@ export const TeamPage: React.FC<TeamPageProps> = ({ db, currentUser, screenPrefs
             </div>
           </div>
 
+          {/* Share & Earn 1-Click WhatsApp Poster CTA inside Refer Page */}
+          <div className="rounded-2xl bg-gradient-to-r from-[#2D0959] via-[#1C063B] to-[#0A3027] border border-[#FDE68A]/45 p-3 sm:p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="w-10 h-10 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-700 border border-[#FDE68A]/60 flex items-center justify-center shrink-0">
+                <RoyalSvg kind="whatsapp" className="w-5 h-5 text-white" />
+              </span>
+              <div className="min-w-0">
+                <p className="font-display font-bold text-xs sm:text-sm text-[#FDE68A] truncate">
+                  Share &amp; Earn · 1-Click VIP Poster
+                </p>
+                <p className="text-[11px] text-purple-100/85 truncate">
+                  Generate your QR invite poster &amp; ready Urdu/English message
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowSharePosterModal(true)}
+              className="min-h-[44px] px-4 py-2 rounded-xl royal-btn-gold text-xs font-extrabold whitespace-nowrap cursor-pointer shrink-0 shadow-md"
+            >
+              Create Share Poster →
+            </button>
+          </div>
+
           {showQr && (
             <div className="rounded-2xl bg-[#16042E] border border-[#FDE68A]/45 p-4 flex flex-col items-center justify-center text-center page-enter">
               <div className="p-2 rounded-xl bg-white border-2 border-[#FDE68A]">
@@ -283,6 +309,13 @@ export const TeamPage: React.FC<TeamPageProps> = ({ db, currentUser, screenPrefs
           )}
         </div>
       </section>
+
+      <ShareEarnPosterModal
+        isOpen={showSharePosterModal}
+        db={db}
+        currentUser={currentUser}
+        onClose={() => setShowSharePosterModal(false)}
+      />
 
       {/* 2. Clean 4-Metric Strip — Zero Overflow / Text Cutoff */}
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-3">

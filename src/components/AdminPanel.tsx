@@ -2224,7 +2224,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           : 'border-[#FDE68A]/40 bg-gradient-to-br from-[#230949]/95 to-[#16042E]/95'
                       }`}
                     >
-                      {/* Clean Card Header: Method Name & Status */}
+                      {/* Clean Card Header: Method Name, Login as Admin & Status */}
                       <div className="flex items-center justify-between gap-3 pb-3 border-b border-[#FDE68A]/20">
                         <div className="flex items-center gap-3 min-w-0">
                           <PaymentMethodBrandIcon
@@ -2257,6 +2257,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                               ✓ Completed!
                             </span>
                           )}
+                          <button
+                            type="button"
+                            onClick={() => onImpersonateUser(wd.userId)}
+                            className="px-2.5 py-1 rounded-lg royal-btn-glow border border-[#FDE68A]/50 text-[#FDE68A] hover:text-white text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0"
+                          >
+                            Login as Admin
+                          </button>
                           <span
                             className={`px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase shrink-0 ${
                               (isJustCompleted && justCompletedWdAction === 'approved') || wd.status === 'approved'
