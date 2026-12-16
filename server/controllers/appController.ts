@@ -1411,16 +1411,17 @@ export async function redeemPromoCode(req: AuthenticatedRequest, res: Response):
     res.status(401).json({ error: 'Authentication required.' });
     return;
   }
-  const code = String(req.body?.code || '').trim().toUpperCase();
+  const code = String(req.body?.code || '').trim().toUpperCase().replace(/\s+/g, '');
   if (!code) {
     res.status(400).json({ error: 'Please enter a promo code.' });
     return;
   }
 
   try {
-    const rewardAmount = await withTransaction(async (conn) => {
+    const uid = req.authUser.id;
+    const result = await withTransaction(async (conn) => {
       const [promoRows] = await conn.query<RowDataPacket[]>(
-        'SELECT * FROM promo_codes WHERE UPPER(code) = ? LIMIT 1 FOR UPDATE',
+        'SELECT * FROM promo_codes WHERE UPPER(TRIM(code)) = ? LIMIT 1 FOR UPDATE',
         [code]
       );
       if (!promoRows.length || !promoRows[0].is_active) {
@@ -1430,7 +1431,7 @@ export async function redeemPromoCode(req: AuthenticatedRequest, res: Response):
       }
       const p = promoRows[0];
       const used = parseJsonField<string[]>(p.used_by_user_ids, []);
-      if (used.includes(req.authUser!.id)) {
+      if (used.includes(uid)) {
         const err = new Error('You have already redeemed this promo code.');
         (err as Error & { statusCode?: number }).statusCode = 409;
         throw err;
@@ -1441,25 +1442,61 @@ export async function redeemPromoCode(req: AuthenticatedRequest, res: Response):
         throw err;
       }
 
+      const [userRows] = await conn.query<RowDataPacket[]>(
+        'SELECT id, balance, total_earned, task_reward_earned FROM users WHERE id = ? LIMIT 1 FOR UPDATE',
+        [uid]
+      );
+      if (!userRows.length) {
+        const err = new Error('User account not found.');
+        (err as Error & { statusCode?: number }).statusCode = 404;
+        throw err;
+      }
+
       const reward = Math.max(0, Number(p.reward_amount));
-      const nextUsed = [...used, req.authUser!.id];
+      const nextUsed = [...used, uid];
+      const nowDate = new Date();
+      const nowDt = toMysqlDatetime(nowDate);
+      const txId = generateUuid();
+      const promoTitle = `Promo Code Redeemed (${String(p.code)})`;
+
       await conn.query('UPDATE promo_codes SET used_by_user_ids = ? WHERE id = ?', [
         JSON.stringify(nextUsed),
         String(p.id),
       ]);
       await conn.query(
         'UPDATE users SET balance = balance + ?, total_earned = total_earned + ?, task_reward_earned = task_reward_earned + ? WHERE id = ?',
-        [reward, reward, reward, req.authUser!.id]
+        [reward, reward, reward, uid]
       );
       await conn.query(
         `INSERT INTO transactions (id, user_id, type, title, amount, meta, created_at)
          VALUES (?, ?, 'promo_reward', ?, ?, 'Instant Bonus Credit', ?)`,
-        [generateUuid(), req.authUser!.id, `Promo Code Redeemed (${String(p.code)})`, reward, toMysqlDatetime(new Date())]
+        [txId, uid, promoTitle, reward, nowDt]
       );
-      return reward;
+
+      const newBalance = Number(userRows[0].balance ?? 0) + reward;
+      const newTotalEarned = Number(userRows[0].total_earned ?? 0) + reward;
+      const newTaskRewardEarned = Number(userRows[0].task_reward_earned ?? 0) + reward;
+
+      return {
+        promoId: String(p.id),
+        code: String(p.code),
+        rewardAmount: reward,
+        newBalance,
+        totalEarned: newTotalEarned,
+        taskRewardEarned: newTaskRewardEarned,
+        transaction: {
+          id: txId,
+          userId: uid,
+          type: 'promo_reward' as const,
+          title: promoTitle,
+          amount: reward,
+          meta: 'Instant Bonus Credit',
+          createdAt: nowDate.toISOString(),
+        },
+      };
     });
 
-    res.json({ ok: true, rewardAmount });
+    res.json({ ok: true, ...result });
   } catch (err) {
     const codeStatus = (err as Error & { statusCode?: number }).statusCode || 500;
     res.status(codeStatus).json({ error: err instanceof Error ? err.message : 'Promo redemption failed.' });
@@ -1478,7 +1515,7 @@ export async function listPromos(_req: AuthenticatedRequest, res: Response): Pro
 
 export async function createPromo(req: AuthenticatedRequest, res: Response): Promise<void> {
   const b = req.body || {};
-  const code = String(b.code || '').trim().toUpperCase();
+  const code = String(b.code || '').trim().toUpperCase().replace(/\s+/g, '');
   const rewardAmount = Number(b.rewardAmount);
   const maxUses = Math.max(1, Number(b.maxUses || 100));
   if (!code || !Number.isFinite(rewardAmount) || rewardAmount <= 0) {
@@ -1488,6 +1525,14 @@ export async function createPromo(req: AuthenticatedRequest, res: Response): Pro
   const id = generateUuid();
   try {
     await ensureSchema();
+    const [existing] = await getDbPool().query<RowDataPacket[]>(
+      'SELECT id FROM promo_codes WHERE UPPER(TRIM(code)) = ? LIMIT 1',
+      [code]
+    );
+    if (existing.length > 0) {
+      res.status(409).json({ error: `Promo code "${code}" already exists.` });
+      return;
+    }
     await getDbPool().query(
       `INSERT INTO promo_codes (id, code, reward_amount, max_uses, used_by_user_ids, is_active, created_at)
        VALUES (?, ?, ?, ?, '[]', 1, ?)`,

@@ -478,6 +478,7 @@ export async function pushRemoteState(
 export async function deleteProofFromApi(
   proofId: string
 ): Promise<{ ok: boolean; error?: string }> {
+  markRemoteSyncMutation();
   try {
     const res = await apiFetch(`/proofs/${encodeURIComponent(proofId)}`, {
       method: 'DELETE',
@@ -486,6 +487,7 @@ export async function deleteProofFromApi(
       const errBody = await res.json().catch(() => ({}));
       return { ok: false, error: errBody?.error || 'Failed to delete proof.' };
     }
+    markRemoteSyncMutation();
     return { ok: true };
   } catch (err) {
     return {
@@ -995,22 +997,50 @@ export async function reviewProofApi(
 
 export async function redeemPromoCodeApi(
   code: string
-): Promise<{ ok: boolean; rewardAmount?: number; error?: string }> {
+): Promise<{
+  ok: boolean;
+  promoId?: string;
+  code?: string;
+  rewardAmount?: number;
+  newBalance?: number;
+  totalEarned?: number;
+  taskRewardEarned?: number;
+  transaction?: Transaction;
+  error?: string;
+}> {
+  markRemoteSyncMutation();
   try {
     const res = await apiFetch('/promos/redeem', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code: code.trim().toUpperCase() }),
+      body: JSON.stringify({ code: code.trim().toUpperCase().replace(/\s+/g, '') }),
     });
     const json = (await res.json().catch(() => ({}))) as {
       ok?: boolean;
+      promoId?: string;
+      code?: string;
       rewardAmount?: number;
+      newBalance?: number;
+      totalEarned?: number;
+      taskRewardEarned?: number;
+      transaction?: Transaction;
       error?: string;
     };
     if (!res.ok) {
       return { ok: false, error: json.error || 'Failed to redeem promo code.' };
     }
-    return { ok: true, rewardAmount: Number(json.rewardAmount ?? 0) };
+    markRemoteSyncMutation();
+    return {
+      ok: true,
+      promoId: json.promoId,
+      code: json.code,
+      rewardAmount: Number(json.rewardAmount ?? 0),
+      newBalance: json.newBalance !== undefined ? Number(json.newBalance) : undefined,
+      totalEarned: json.totalEarned !== undefined ? Number(json.totalEarned) : undefined,
+      taskRewardEarned:
+        json.taskRewardEarned !== undefined ? Number(json.taskRewardEarned) : undefined,
+      transaction: json.transaction,
+    };
   } catch (err) {
     return {
       ok: false,
@@ -1024,6 +1054,7 @@ export async function createPromoApi(params: {
   rewardAmount: number;
   maxUses: number;
 }): Promise<{ ok: boolean; id?: string; error?: string }> {
+  markRemoteSyncMutation();
   try {
     const res = await apiFetch('/promos', {
       method: 'POST',
@@ -1038,6 +1069,7 @@ export async function createPromoApi(params: {
     if (!res.ok) {
       return { ok: false, error: json.error || 'Failed to create promo code.' };
     }
+    markRemoteSyncMutation();
     return { ok: true, id: json.id };
   } catch (err) {
     return {
@@ -1051,6 +1083,7 @@ export async function togglePromoApi(
   promoId: string,
   isActive: boolean
 ): Promise<{ ok: boolean; error?: string }> {
+  markRemoteSyncMutation();
   try {
     const res = await apiFetch(`/promos/${encodeURIComponent(promoId)}/toggle`, {
       method: 'PATCH',
@@ -1061,6 +1094,7 @@ export async function togglePromoApi(
     if (!res.ok) {
       return { ok: false, error: json.error || 'Failed to toggle promo code.' };
     }
+    markRemoteSyncMutation();
     return { ok: true };
   } catch (err) {
     return {
@@ -1073,6 +1107,7 @@ export async function togglePromoApi(
 export async function deletePromoApi(
   promoId: string
 ): Promise<{ ok: boolean; error?: string }> {
+  markRemoteSyncMutation();
   try {
     const res = await apiFetch(`/promos/${encodeURIComponent(promoId)}`, {
       method: 'DELETE',
@@ -1081,6 +1116,7 @@ export async function deletePromoApi(
     if (!res.ok) {
       return { ok: false, error: json.error || 'Failed to delete promo code.' };
     }
+    markRemoteSyncMutation();
     return { ok: true };
   } catch (err) {
     return {
@@ -1093,6 +1129,7 @@ export async function deletePromoApi(
 export async function updateAdminSettingsApi(
   settings: Partial<PlatformSettings>
 ): Promise<{ ok: boolean; error?: string }> {
+  markRemoteSyncMutation();
   try {
     const res = await apiFetch('/admin/settings', {
       method: 'PUT',
@@ -1103,6 +1140,7 @@ export async function updateAdminSettingsApi(
     if (!res.ok) {
       return { ok: false, error: json.error || 'Failed to save platform settings.' };
     }
+    markRemoteSyncMutation();
     return { ok: true };
   } catch (err) {
     return {
@@ -1137,6 +1175,7 @@ export async function playSpinWheelApi(): Promise<{
   data?: SpinPlayResponse;
   error?: string;
 }> {
+  markRemoteSyncMutation();
   try {
     const res = await apiFetch('/spin/play', {
       method: 'POST',
@@ -1146,6 +1185,7 @@ export async function playSpinWheelApi(): Promise<{
     if (!res.ok) {
       return { ok: false, error: json.error || 'Could not play spin.' };
     }
+    markRemoteSyncMutation();
     return { ok: true, data: json };
   } catch (err) {
     return {
@@ -1253,6 +1293,7 @@ export async function restoreDoublePlanUsersApi(): Promise<{
   message?: string;
   error?: string;
 }> {
+  markRemoteSyncMutation();
   try {
     const res = await apiFetch('/admin/restore-double-plan-users', {
       method: 'POST',
@@ -1277,6 +1318,7 @@ export async function restoreDoublePlanUsersApi(): Promise<{
     if (!res.ok) {
       return { ok: false, error: json.error || 'Failed to restore double plan accounts.' };
     }
+    markRemoteSyncMutation();
     return { ok: true, ...json };
   } catch (err) {
     return {

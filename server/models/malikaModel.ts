@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import {
   ensureSchema,
@@ -461,6 +462,7 @@ export async function processServerDueIncomesAndTargets(force = false): Promise<
         const neverExpire = Boolean(up.never_expire);
         const expiresAtMs = up.expires_at ? new Date(toIsoString(up.expires_at)).getTime() : null;
         let nextPayoutMs = new Date(toIsoString(up.next_payout_at)).getTime();
+        if (!Number.isFinite(nextPayoutMs)) continue;
 
         if (!neverExpire && expiresAtMs && expiresAtMs <= nowMs && nextPayoutMs > nowMs) {
           await conn.query("UPDATE user_plans SET status = 'completed' WHERE id = ?", [String(up.id)]);
@@ -498,11 +500,20 @@ export async function processServerDueIncomesAndTargets(force = false): Promise<
             ]
           );
 
+          const payoutStampSec = lastPayoutIso
+            ? Math.floor(new Date(lastPayoutIso).getTime() / 1000)
+            : Math.floor(nowMs / 1000);
+          const rawTxKey = `tx-inc-${String(up.id)}-${newTotalCycles}-${payoutStampSec}`;
+          const txId =
+            rawTxKey.length <= 64
+              ? rawTxKey
+              : `tx-inc-${crypto.createHash('sha256').update(rawTxKey).digest('hex').slice(0, 56)}`;
+
           const [txRes] = await conn.query<ResultSetHeader>(
             `INSERT IGNORE INTO transactions (id, user_id, type, title, amount, meta, created_at)
              VALUES (?, ?, 'plan_income', ?, ?, ?, ?)`,
             [
-              `tx-inc-${String(up.id)}-${newTotalCycles}`,
+              txId,
               uid,
               `${String(up.plan_name)} Daily Income (${cyclesEarned}x)`,
               profit,
@@ -618,8 +629,9 @@ export async function getScopedStateForUser(authUser: AppUserDto): Promise<AppDa
   const l3 = allUsers.filter((u) => u.referredByCode && l2Codes.has(u.referredByCode.toUpperCase()));
 
   const downlineIds = new Set([...l1, ...l2, ...l3].map((u) => u.id));
+  const freshAuthUser = usersById.get(authUser.id) || authUser;
   const sanitizedUsers: AppUserDto[] = [
-    authUser,
+    freshAuthUser,
     ...allUsers
       .filter((u) => u.id !== authUser.id && downlineIds.has(u.id))
       .map((m) => ({
@@ -954,7 +966,7 @@ export async function persistStateMutation(
            VALUES (?, ?, ?, ?, ?, ?, ?)
            ON DUPLICATE KEY UPDATE
              code = VALUES(code), reward_amount = VALUES(reward_amount), max_uses = VALUES(max_uses),
-             used_by_user_ids = VALUES(used_by_user_ids), is_active = VALUES(is_active)`,
+             is_active = VALUES(is_active)`,
           [
             String(pc.id),
             String(pc.code).toUpperCase(),

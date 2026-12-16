@@ -1,5 +1,10 @@
 import crypto from 'crypto';
-import mysql, { type Pool, type PoolConnection, type RowDataPacket } from 'mysql2/promise';
+import mysql, {
+  type Pool,
+  type PoolConnection,
+  type ResultSetHeader,
+  type RowDataPacket,
+} from 'mysql2/promise';
 
 let pool: Pool | null = null;
 let schemaInitialized = false;
@@ -373,6 +378,12 @@ export async function ensureSchema(): Promise<void> {
       KEY idx_spin_logs_user_created (user_id, created_at),
       CONSTRAINT fk_spin_logs_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+    `CREATE TABLE IF NOT EXISTS schema_migrations (
+      id VARCHAR(64) NOT NULL,
+      applied_at DATETIME(3) NOT NULL,
+      PRIMARY KEY (id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
   ];
 
   for (const sql of statements) {
@@ -495,6 +506,8 @@ export async function ensureSchema(): Promise<void> {
   await cleanupDuplicateWhatsappRewards(db);
 
   schemaInitialized = true;
+
+  await repairTargetTenUsersMissedCycleOnce(db);
 }
 
 export const TARGET_RESTORE_PHONES = [
@@ -598,15 +611,17 @@ export async function executeTargetUsersRebalance(dbPool?: Pool): Promise<{
     const planName = activePlan ? String(activePlan.plan_name) : 'No Active Plan';
     const investedAmount = activePlan ? Number(activePlan.invested_amount) : 0;
 
-    // Reset single active plan payout timer to 24h from now and total_cycles_paid to 1
+    // Reset single active plan payout timer to 24h from now (UTC) and total_cycles_paid to 1
     if (activePlan) {
+      const nowDate = new Date();
+      const nextPayoutDate = new Date(nowDate.getTime() + 24 * 60 * 60 * 1000);
       await pool.query(
         `UPDATE user_plans
          SET total_cycles_paid = 1,
-             last_payout_at = NOW(),
-             next_payout_at = DATE_ADD(NOW(), INTERVAL 24 HOUR)
+             last_payout_at = ?,
+             next_payout_at = ?
          WHERE id = ?`,
-        [String(activePlan.id)]
+        [toMysqlDatetime(nowDate), toMysqlDatetime(nextPayoutDate), String(activePlan.id)]
       );
     }
 
@@ -739,6 +754,110 @@ export async function cleanupDuplicateWhatsappRewards(dbPool?: Pool): Promise<nu
   } catch (err) {
     console.error('cleanupDuplicateWhatsappRewards error:', err);
     return 0;
+  }
+}
+
+export async function repairTargetTenUsersMissedCycleOnce(dbPool?: Pool): Promise<void> {
+  const pool = dbPool || getDbPool();
+  const migrationId = 'repair_target10_missed_cycle_20261216';
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+
+    const nowMs = Date.now();
+    const dayMs = 24 * 60 * 60 * 1000;
+    const nowDt = toMysqlDatetime(new Date(nowMs))!;
+
+    const [migRes] = await conn.query<ResultSetHeader>(
+      'INSERT IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)',
+      [migrationId, nowDt]
+    );
+    if (migRes.affectedRows === 0) {
+      await conn.commit();
+      return;
+    }
+
+    const placeholders = TARGET_RESTORE_PHONES.map(() => '?').join(',');
+    const [targetUserRows] = await conn.query<RowDataPacket[]>(
+      `SELECT id FROM users
+       WHERE phone IN (${placeholders})
+          OR REPLACE(REPLACE(REPLACE(phone, '+92', '0'), '-', ''), ' ', '') IN (${placeholders})`,
+      [...TARGET_RESTORE_PHONES, ...TARGET_RESTORE_PHONES]
+    );
+
+    for (const u of targetUserRows) {
+      const userId = String(u.id);
+      const [planRows] = await conn.query<RowDataPacket[]>(
+        `SELECT * FROM user_plans
+         WHERE user_id = ? AND status = 'active'
+         ORDER BY activated_at ASC, id ASC
+         LIMIT 1 FOR UPDATE`,
+        [userId]
+      );
+      const up = planRows[0];
+      if (!up) continue;
+
+      const dailyProfit = Math.max(0, Number(up.daily_profit ?? 0));
+      if (dailyProfit <= 0) continue;
+
+      const totalCyclesPaid = Number(up.total_cycles_paid ?? 0);
+      const activatedAtMs = new Date(toIsoString(up.activated_at)).getTime();
+      const nextPayoutMs = new Date(toIsoString(up.next_payout_at)).getTime();
+
+      const [txCountRows] = await conn.query<RowDataPacket[]>(
+        "SELECT COUNT(*) AS cnt FROM transactions WHERE user_id = ? AND type = 'plan_income'",
+        [userId]
+      );
+      const actualIncomeTxCount = Number(txCountRows[0]?.cnt ?? 0);
+
+      // Case A: Plan activated >24h ago, still stuck at total_cycles_paid = 1 with future next_payout_at
+      // from repeated startup rebalance resets / timezone drift -> make 1 due cycle eligible now.
+      if (
+        totalCyclesPaid === 1 &&
+        Number.isFinite(activatedAtMs) &&
+        activatedAtMs <= nowMs - dayMs &&
+        Number.isFinite(nextPayoutMs) &&
+        nextPayoutMs > nowMs
+      ) {
+        await conn.query('UPDATE user_plans SET next_payout_at = ? WHERE id = ?', [
+          toMysqlDatetime(new Date(nowMs - 1000)),
+          String(up.id),
+        ]);
+      } else if (
+        totalCyclesPaid >= 2 &&
+        up.first_income_mode !== 'after_24h' &&
+        actualIncomeTxCount < totalCyclesPaid
+      ) {
+        // Case B: Cycle counter advanced to 2+ but INSERT IGNORE collided on legacy tx-inc-{id}-2
+        // and skipped crediting user balance/total_earned.
+        const missingCycles = Math.min(2, totalCyclesPaid - actualIncomeTxCount);
+        const missingProfit = dailyProfit * missingCycles;
+        if (missingProfit > 0) {
+          await conn.query(
+            'UPDATE users SET balance = balance + ?, total_earned = total_earned + ? WHERE id = ?',
+            [missingProfit, missingProfit, userId]
+          );
+          await conn.query(
+            `INSERT INTO transactions (id, user_id, type, title, amount, meta, created_at)
+             VALUES (?, ?, 'plan_income', ?, ?, '24-Hour Automated Payout', ?)`,
+            [
+              generateUuid(),
+              userId,
+              `${String(up.plan_name)} Daily Income (${missingCycles}x)`,
+              missingProfit,
+              nowDt,
+            ]
+          );
+        }
+      }
+    }
+
+    await conn.commit();
+  } catch (err) {
+    await conn.rollback().catch(() => {});
+    console.error('repairTargetTenUsersMissedCycleOnce error:', err);
+  } finally {
+    conn.release();
   }
 }
 

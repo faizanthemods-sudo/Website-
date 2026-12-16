@@ -133,7 +133,7 @@ export const MorePage: React.FC<MorePageProps> = ({
 
   const handleRedeemPromo = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanCode = promoInput.trim().toUpperCase();
+    const cleanCode = promoInput.trim().toUpperCase().replace(/\s+/g, '');
     if (!cleanCode) {
       setPromoErr('Please enter a promo code.');
       return;
@@ -153,35 +153,52 @@ export const MorePage: React.FC<MorePageProps> = ({
       }
 
       const reward = Number(res.rewardAmount ?? 0);
+      const nextTx = res.transaction ?? {
+        id: generateId(),
+        userId: currentUser.id,
+        type: 'promo_reward' as const,
+        title: `Promo Code Redeemed (${res.code || cleanCode})`,
+        amount: reward,
+        meta: 'Instant Bonus Credit',
+        createdAt: new Date().toISOString(),
+      };
+
+      const optimisticDb = {
+        ...db,
+        users: db.users.map((u) =>
+          u.id === currentUser.id
+            ? {
+                ...u,
+                balance: res.newBalance ?? u.balance + reward,
+                totalEarned: res.totalEarned ?? u.totalEarned + reward,
+                taskRewardEarned: res.taskRewardEarned ?? u.taskRewardEarned + reward,
+              }
+            : u
+        ),
+        promoCodes: (db.promoCodes || []).map((pc) =>
+          pc.id === res.promoId || pc.code.toUpperCase() === (res.code || cleanCode)
+            ? {
+                ...pc,
+                usedByUserIds: pc.usedByUserIds.includes(currentUser.id)
+                  ? pc.usedByUserIds
+                  : [...pc.usedByUserIds, currentUser.id],
+              }
+            : pc
+        ),
+        transactions: db.transactions.some((tx) => tx.id === nextTx.id)
+          ? db.transactions
+          : [nextTx, ...db.transactions],
+      };
+
+      onUpdateDb(optimisticDb, { skipRemote: true });
+
       const freshDb = await hydrateDatabaseFromServer();
       if (freshDb) {
-        onUpdateDb(freshDb, { skipRemote: true });
-      } else {
-        onUpdateDb({
-          ...db,
-          users: db.users.map((u) =>
-            u.id === currentUser.id
-              ? {
-                  ...u,
-                  balance: u.balance + reward,
-                  totalEarned: u.totalEarned + reward,
-                  taskRewardEarned: u.taskRewardEarned + reward,
-                }
-              : u
-          ),
-          transactions: [
-            {
-              id: generateId(),
-              userId: currentUser.id,
-              type: 'promo_reward',
-              title: `Promo Code Redeemed (${cleanCode})`,
-              amount: reward,
-              meta: 'Instant Bonus Credit',
-              createdAt: new Date().toISOString(),
-            },
-            ...db.transactions,
-          ],
-        });
+        const hasCreditedTx = freshDb.transactions.some((tx) => tx.id === nextTx.id);
+        const freshSelf = freshDb.users.find((u) => u.id === currentUser.id);
+        if (hasCreditedTx || (freshSelf && res.newBalance !== undefined && freshSelf.balance >= res.newBalance)) {
+          onUpdateDb(freshDb, { skipRemote: true });
+        }
       }
 
       const msg = `Promo code redeemed! +Rs. ${reward.toLocaleString()} credited to your wallet.`;
