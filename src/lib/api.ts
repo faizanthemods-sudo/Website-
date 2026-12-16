@@ -959,44 +959,6 @@ export async function submitWhatsappTaskApi(params: {
   }
 }
 
-export async function reconcileCommissionsApi(): Promise<{
-  ok: boolean;
-  fixedCount?: number;
-  totalCredited?: number;
-  whatsappTasksRecovered?: number;
-  error?: string;
-}> {
-  markRemoteSyncMutation();
-  try {
-    const res = await apiFetch('/admin/reconcile-commissions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-    });
-    const json = (await res.json().catch(() => ({}))) as {
-      ok?: boolean;
-      fixedCount?: number;
-      totalCredited?: number;
-      whatsappTasksRecovered?: number;
-      error?: string;
-    };
-    if (!res.ok) {
-      return { ok: false, error: json.error || 'Failed to reconcile commissions.' };
-    }
-    markRemoteSyncMutation();
-    return {
-      ok: true,
-      fixedCount: json.fixedCount,
-      totalCredited: json.totalCredited,
-      whatsappTasksRecovered: json.whatsappTasksRecovered,
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : 'Failed to reconcile commissions.',
-    };
-  }
-}
-
 export async function reviewProofApi(
   proofId: string,
   approve: boolean,

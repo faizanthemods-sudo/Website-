@@ -5,11 +5,9 @@ import {
   checkDatabaseConnection,
   ensureSchema,
   executeTargetUsersRebalance,
-  fixUncreditedApprovedWhatsappTasks,
   generateUuid,
   getDbPool,
   parseJsonField,
-  reconcileMissingReferralCommissions,
   toIsoString,
   toMysqlDatetime,
   withTransaction,
@@ -1077,26 +1075,6 @@ export async function submitWhatsappTask(req: AuthenticatedRequest, res: Respons
     const code = (err as Error & { statusCode?: number }).statusCode || 500;
     res.status(code).json({
       error: err instanceof Error ? err.message : 'Failed to submit WhatsApp task.',
-    });
-  }
-}
-
-export async function triggerReconcileCommissions(
-  _req: AuthenticatedRequest,
-  res: Response
-): Promise<void> {
-  try {
-    await ensureSchema();
-    const result = await reconcileMissingReferralCommissions();
-    const whatsappTasksRecovered = await fixUncreditedApprovedWhatsappTasks();
-    res.json({
-      ok: true,
-      ...result,
-      whatsappTasksRecovered,
-    });
-  } catch (err) {
-    res.status(500).json({
-      error: err instanceof Error ? err.message : 'Reconciliation failed.',
     });
   }
 }

@@ -36,7 +36,6 @@ import {
   markThreadChatReadApi,
   moderateAdminUserApi,
   pullRemoteState,
-  reconcileCommissionsApi,
   restoreDoublePlanUsersApi,
   reviewDepositApi,
   reviewProofApi,
@@ -184,40 +183,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   );
 
   const [activatingPlan, setActivatingPlan] = useState(false);
-  const [reconcilingCommissions, setReconcilingCommissions] = useState(false);
-
-  const handleReconcileCommissions = async () => {
-    if (reconcilingCommissions) return;
-    setReconcilingCommissions(true);
-    try {
-      const res = await reconcileCommissionsApi();
-      if (!res.ok) {
-        showToast({
-          type: 'error',
-          title: 'Reconciliation Failed',
-          message: res.error || 'Failed to reconcile commissions.',
-        });
-        return;
-      }
-      const fixed = res.fixedCount || 0;
-      const credited = res.totalCredited || 0;
-      const whatsapp = res.whatsappTasksRecovered || 0;
-      flashNotice(
-        `Reconciliation complete: Fixed ${fixed} referral commissions (+Rs. ${credited.toLocaleString()}) & credited ${whatsapp} WhatsApp task rewards.`
-      );
-      showToast({
-        type: 'success',
-        title: 'Commissions & Rewards Reconciled',
-        message: `Fixed ${fixed} referral commissions (Rs. ${credited.toLocaleString()}) and ${whatsapp} WhatsApp task rewards.`,
-      });
-      const fresh = await pullRemoteState(db.settings);
-      if (fresh) {
-        onUpdateDb(fresh, { skipRemote: true });
-      }
-    } finally {
-      setReconcilingCommissions(false);
-    }
-  };
 
   const handleActivateAdminPlan = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -3184,35 +3149,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   Direct Plan Activation (User vs Leader)
                 </h2>
                 <p className="text-xs text-purple-200 mt-0.5">
-                  Search user by phone number, select a plan, and choose User (no commission) or Leader (24h target cron).
+                  Search user by phone number, select a plan, and choose User (with optional commission) or Leader (24h target cron).
                 </p>
               </div>
 
-              <div className="flex flex-wrap gap-2">
-                {/* Dedicated Reconcile Missing Commissions Button */}
-                <button
-                  type="button"
-                  disabled={reconcilingCommissions}
-                  onClick={handleReconcileCommissions}
-                  className="royal-sheen-btn px-4 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-[#1E0B36] font-bold text-xs shadow-md cursor-pointer shrink-0 disabled:opacity-50 flex items-center gap-1.5 self-start sm:self-auto"
-                  title="Check and credit any missing referral commissions & recover approved WhatsApp rewards"
-                >
-                  <RoyalSvg kind="check" className="w-4 h-4" />
-                  {reconcilingCommissions ? 'Fixing Commissions...' : 'Fix Missing Referral Commissions'}
-                </button>
-
-                {/* Dedicated Fix 10 Users Double Profit Button */}
-                <button
-                  type="button"
-                  disabled={restoringUsers}
-                  onClick={handleRestoreDoublePlanUsers}
-                  className="royal-sheen-btn px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-[#1E0B36] font-bold text-xs shadow-md cursor-pointer shrink-0 disabled:opacity-50 flex items-center gap-1.5 self-start sm:self-auto"
-                  title="10 users ka double profit remove karein aur legitimate single profit balance set karein"
-                >
-                  <RoyalSvg kind="check" className="w-4 h-4" />
-                  {restoringUsers ? 'Fixing Profits...' : 'Fix 10 Users Double Profit'}
-                </button>
-              </div>
+              {/* Dedicated Fix 10 Users Double Profit Button */}
+              <button
+                type="button"
+                disabled={restoringUsers}
+                onClick={handleRestoreDoublePlanUsers}
+                className="royal-sheen-btn px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-[#1E0B36] font-bold text-xs shadow-md cursor-pointer shrink-0 disabled:opacity-50 flex items-center gap-1.5 self-start sm:self-auto"
+                title="10 users ka double profit remove karein aur legitimate single profit balance set karein"
+              >
+                <RoyalSvg kind="check" className="w-4 h-4" />
+                {restoringUsers ? 'Fixing Profits...' : 'Fix 10 Users Double Profit'}
+              </button>
             </div>
 
             <form onSubmit={handleActivateAdminPlan} className="space-y-4">

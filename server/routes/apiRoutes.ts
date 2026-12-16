@@ -48,7 +48,6 @@ import {
   sendChatMessage,
   submitWhatsappTask,
   togglePromo,
-  triggerReconcileCommissions,
   updateAdminSettings,
   updateAdminUser,
   updatePlan,
@@ -144,7 +143,6 @@ router.patch('/admin/users/:id/moderation', requireAuth, requireAdmin, moderateA
 router.post('/admin/user-plans', requireAuth, requireAdmin, activateAdminUserPlan);
 router.delete('/admin/user-plans/:id', requireAuth, requireAdmin, deleteAdminUserPlan);
 router.post('/admin/restore-double-plan-users', requireAuth, requireAdmin, restoreDoublePlanUsers);
-router.post('/admin/reconcile-commissions', requireAuth, requireAdmin, triggerReconcileCommissions);
 router.get('/admin/settings', requireAuth, requireAdmin, getAdminSettings);
 router.put('/admin/settings', requireAuth, requireAdmin, updateAdminSettings);
 
