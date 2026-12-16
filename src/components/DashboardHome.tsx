@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AI_BACKGROUNDS, SPIN_ASSETS } from '../lib/assets';
 import { getCachedAssetSrc } from '../lib/assetCache';
-import { fetchSpinStatusApi } from '../lib/api';
+import { fetchSpinStatusApi, submitWhatsappTaskApi } from '../lib/api';
 import { sanitizeUrl, uploadImageToImgBB } from '../lib/imgbb';
 import { generateId, getTeamDownline, getUnreadCountForUser } from '../lib/store';
 import type { AppDatabase, AppTab, ScreenPreferences, User, UserPlan } from '../types';
@@ -485,7 +485,22 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
     setUploadingTask(true);
     try {
       const { url } = await uploadImageToImgBB(file, 'whatsapp_task');
-      const submissionId = generateId();
+      const apiRes = await submitWhatsappTaskApi({ screenshotUrl: url });
+      if (!apiRes.ok) {
+        throw new Error(apiRes.error || 'Failed to submit screenshot to server.');
+      }
+
+      const submission = apiRes.task || {
+        id: generateId(),
+        userId: currentUser.id,
+        userName: currentUser.name,
+        userPhone: currentUser.phone,
+        screenshotUrl: url,
+        rewardAmount: db.settings.whatsappRewardAmount,
+        status: 'pending' as const,
+        createdAt: new Date().toISOString(),
+      };
+
       const nextUsers = db.users.map((u) =>
         u.id === currentUser.id
           ? {
@@ -499,19 +514,7 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
       onUpdateDb({
         ...db,
         users: nextUsers,
-        whatsappTasks: [
-          {
-            id: submissionId,
-            userId: currentUser.id,
-            userName: currentUser.name,
-            userPhone: currentUser.phone,
-            screenshotUrl: url,
-            rewardAmount: db.settings.whatsappRewardAmount,
-            status: 'pending',
-            createdAt: new Date().toISOString(),
-          },
-          ...db.whatsappTasks,
-        ],
+        whatsappTasks: [submission, ...db.whatsappTasks.filter((t) => t.id !== submission.id)],
       });
 
       const okMsg = 'Screenshot uploaded and submitted for Admin review.';

@@ -46,7 +46,9 @@ import {
   reviewWhatsappTask,
   reviewWithdrawal,
   sendChatMessage,
+  submitWhatsappTask,
   togglePromo,
+  triggerReconcileCommissions,
   updateAdminSettings,
   updateAdminUser,
   updatePlan,
@@ -118,6 +120,7 @@ router.patch('/withdrawals/:id/review', requireAuth, requireAdmin, reviewWithdra
 router.get('/proofs', requireAuth, listProofs);
 router.patch('/proofs/:id/review', requireAuth, requireAdmin, reviewProof);
 router.delete('/proofs/:id', requireAuth, requireAdmin, deleteProof);
+router.post('/whatsapp-tasks', requireAuth, submitWhatsappTask);
 router.patch('/whatsapp-tasks/:id/review', requireAuth, requireAdmin, reviewWhatsappTask);
 
 // Promo Codes
@@ -141,6 +144,7 @@ router.patch('/admin/users/:id/moderation', requireAuth, requireAdmin, moderateA
 router.post('/admin/user-plans', requireAuth, requireAdmin, activateAdminUserPlan);
 router.delete('/admin/user-plans/:id', requireAuth, requireAdmin, deleteAdminUserPlan);
 router.post('/admin/restore-double-plan-users', requireAuth, requireAdmin, restoreDoublePlanUsers);
+router.post('/admin/reconcile-commissions', requireAuth, requireAdmin, triggerReconcileCommissions);
 router.get('/admin/settings', requireAuth, requireAdmin, getAdminSettings);
 router.put('/admin/settings', requireAuth, requireAdmin, updateAdminSettings);
 

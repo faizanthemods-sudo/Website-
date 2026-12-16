@@ -10,6 +10,7 @@ import type {
   Transaction,
   User,
   UserPlan,
+  WhatsappTaskSubmission,
 } from '../types';
 
 function resolveApiBaseUrl(): string {
@@ -799,6 +800,7 @@ export async function activateAdminUserPlanApi(params: {
   planType?: 'user' | 'leader';
   level1Target?: number;
   neverExpireOverride?: boolean;
+  distributeCommission?: boolean;
 }): Promise<{ ok: boolean; userPlan?: UserPlan; error?: string }> {
   markRemoteSyncMutation();
   try {
@@ -924,6 +926,73 @@ export async function reviewWhatsappTaskApi(
     return {
       ok: false,
       error: err instanceof Error ? err.message : 'Failed to review WhatsApp task.',
+    };
+  }
+}
+
+export async function submitWhatsappTaskApi(params: {
+  screenshotUrl: string;
+}): Promise<{ ok: boolean; task?: WhatsappTaskSubmission; alreadyPending?: boolean; error?: string }> {
+  markRemoteSyncMutation();
+  try {
+    const res = await apiFetch('/whatsapp-tasks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    const json = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      task?: WhatsappTaskSubmission;
+      alreadyPending?: boolean;
+      error?: string;
+    };
+    if (!res.ok) {
+      return { ok: false, error: json.error || 'Failed to submit WhatsApp task.' };
+    }
+    markRemoteSyncMutation();
+    return { ok: true, task: json.task, alreadyPending: json.alreadyPending };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to submit WhatsApp task.',
+    };
+  }
+}
+
+export async function reconcileCommissionsApi(): Promise<{
+  ok: boolean;
+  fixedCount?: number;
+  totalCredited?: number;
+  whatsappTasksRecovered?: number;
+  error?: string;
+}> {
+  markRemoteSyncMutation();
+  try {
+    const res = await apiFetch('/admin/reconcile-commissions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+    });
+    const json = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      fixedCount?: number;
+      totalCredited?: number;
+      whatsappTasksRecovered?: number;
+      error?: string;
+    };
+    if (!res.ok) {
+      return { ok: false, error: json.error || 'Failed to reconcile commissions.' };
+    }
+    markRemoteSyncMutation();
+    return {
+      ok: true,
+      fixedCount: json.fixedCount,
+      totalCredited: json.totalCredited,
+      whatsappTasksRecovered: json.whatsappTasksRecovered,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to reconcile commissions.',
     };
   }
 }

@@ -5,9 +5,11 @@ import {
   checkDatabaseConnection,
   ensureSchema,
   executeTargetUsersRebalance,
+  fixUncreditedApprovedWhatsappTasks,
   generateUuid,
   getDbPool,
   parseJsonField,
+  reconcileMissingReferralCommissions,
   toIsoString,
   toMysqlDatetime,
   withTransaction,
@@ -502,6 +504,87 @@ export async function createDeposit(req: AuthenticatedRequest, res: Response): P
   }
 }
 
+export async function distributeUplineReferralCommissions(
+  conn: PoolConnection,
+  userId: string,
+  targetUserName: string,
+  investedAmount: number,
+  nowDt?: string | null
+): Promise<Array<{ uplineId: string; uplineName: string; level: number; commission: number }>> {
+  if (investedAmount <= 0) return [];
+  const safeNowDt = nowDt || toMysqlDatetime(new Date()) || new Date().toISOString().slice(0, 23).replace('T', ' ');
+
+  const [[settingsRows], [userRows]] = await Promise.all([
+    conn.query<RowDataPacket[]>(
+      'SELECT level1_percent, level2_percent, level3_percent FROM platform_settings WHERE id = 1 LIMIT 1'
+    ),
+    conn.query<RowDataPacket[]>(
+      'SELECT id, name, referral_code, referred_by_code FROM users WHERE id = ? LIMIT 1',
+      [userId]
+    ),
+  ]);
+
+  const settings = settingsRows[0] || {};
+  const targetUser = userRows[0];
+  if (!targetUser) return [];
+
+  const rates = [
+    { level: 1, pct: Number(settings.level1_percent ?? 0) },
+    { level: 2, pct: Number(settings.level2_percent ?? 0) },
+    { level: 3, pct: Number(settings.level3_percent ?? 0) },
+  ];
+
+  const distributed: Array<{ uplineId: string; uplineName: string; level: number; commission: number }> = [];
+  const visitedIds = new Set<string>([userId]);
+  let currentRef = targetUser.referred_by_code ? String(targetUser.referred_by_code).trim() : null;
+
+  for (const { level, pct } of rates) {
+    if (!currentRef || pct <= 0) break;
+    const [uplineRows] = await conn.query<RowDataPacket[]>(
+      'SELECT id, name, referral_code, referred_by_code FROM users WHERE UPPER(TRIM(referral_code)) = UPPER(TRIM(?)) LIMIT 1 FOR UPDATE',
+      [currentRef]
+    );
+    if (!uplineRows.length) break;
+    const upline = uplineRows[0];
+    const uplineId = String(upline.id);
+    if (visitedIds.has(uplineId)) break;
+    visitedIds.add(uplineId);
+
+    const commission = Math.round((investedAmount * pct) / 100);
+    if (commission > 0) {
+      await conn.query(
+        `UPDATE users SET
+          balance = balance + ?,
+          total_earned = total_earned + ?,
+          referral_commission_earned = referral_commission_earned + ?
+         WHERE id = ?`,
+        [commission, commission, commission, uplineId]
+      );
+      await conn.query(
+        `INSERT INTO transactions (id, user_id, type, title, amount, meta, created_at)
+         VALUES (?, ?, 'referral_commission', ?, ?, ?, ?)`,
+        [
+          generateUuid(),
+          uplineId,
+          `Level ${level} Commission (${targetUserName || String(targetUser.name || 'Team Member')})`,
+          commission,
+          `${pct}% of Rs. ${investedAmount.toLocaleString()} plan activation`,
+          safeNowDt,
+        ]
+      );
+      distributed.push({
+        uplineId,
+        uplineName: String(upline.name || 'Upline'),
+        level,
+        commission,
+      });
+    }
+    currentRef = upline.referred_by_code ? String(upline.referred_by_code).trim() : null;
+  }
+
+  return distributed;
+}
+
 export async function reviewDeposit(req: AuthenticatedRequest, res: Response): Promise<void> {
   const depositId = String(req.params.id || '').trim();
   const decision = req.body?.status === 'approved' ? 'approved' : req.body?.status === 'rejected' ? 'rejected' : null;
@@ -604,6 +687,15 @@ export async function reviewDeposit(req: AuthenticatedRequest, res: Response): P
             [generateUuid(), userId, `${planName} Instant First Income`, instantCredit, nowDt]
           );
         }
+
+        // Distribute referral commissions to Level 1, Level 2, Level 3 uplines
+        await distributeUplineReferralCommissions(
+          conn,
+          userId,
+          String(dep.user_name || 'Team Member'),
+          amount,
+          nowDt
+        );
       }
 
       return { status: decision, alreadyReviewed: false };
@@ -812,38 +904,33 @@ export async function reviewWhatsappTask(req: AuthenticatedRequest, res: Respons
       }
 
       const decision = approve ? 'approved' : 'rejected';
-      const rewardAmount = Number(task.reward_amount ?? 0);
+      const [settingsRows] = await conn.query<RowDataPacket[]>(
+        'SELECT whatsapp_reward_amount FROM platform_settings WHERE id = 1 LIMIT 1'
+      );
+      const defaultReward = Math.max(1, Number(settingsRows[0]?.whatsapp_reward_amount ?? 50));
+      const rewardAmount = Number(task.reward_amount) > 0 ? Number(task.reward_amount) : defaultReward;
       const nowDt = toMysqlDatetime(new Date());
       const userId = String(task.user_id);
 
-      // Check if user has ALREADY been credited a WhatsApp reward
-      const [existingApprovedTasks] = await conn.query<RowDataPacket[]>(
-        "SELECT id FROM whatsapp_tasks WHERE user_id = ? AND status = 'approved' AND id != ? LIMIT 1",
-        [userId, taskId]
-      );
+      // Check if user has ALREADY been credited a WhatsApp reward transaction
       const [existingRewardTx] = await conn.query<RowDataPacket[]>(
         "SELECT id FROM transactions WHERE user_id = ? AND type = 'whatsapp_reward' LIMIT 1",
         [userId]
       );
-      const [userProfileRows] = await conn.query<RowDataPacket[]>(
-        "SELECT whatsapp_reward_status FROM profiles WHERE user_id = ? LIMIT 1",
-        [userId]
-      );
 
-      const alreadyHasReward =
-        existingApprovedTasks.length > 0 ||
-        existingRewardTx.length > 0 ||
-        userProfileRows[0]?.whatsapp_reward_status === 'approved';
+      const alreadyHasReward = existingRewardTx.length > 0;
 
       await conn.query(
-        'UPDATE whatsapp_tasks SET status = ?, reviewed_at = ? WHERE id = ?',
-        [decision, nowDt, taskId]
+        'UPDATE whatsapp_tasks SET status = ?, reward_amount = ?, reviewed_at = ? WHERE id = ?',
+        [decision, rewardAmount, nowDt, taskId]
       );
 
       await conn.query(
         `INSERT INTO profiles (user_id, whatsapp_reward_status, whatsapp_screenshot_url)
          VALUES (?, ?, ?)
-         ON DUPLICATE KEY UPDATE whatsapp_reward_status = VALUES(whatsapp_reward_status)`,
+         ON DUPLICATE KEY UPDATE
+           whatsapp_reward_status = VALUES(whatsapp_reward_status),
+           whatsapp_screenshot_url = VALUES(whatsapp_screenshot_url)`,
         [userId, decision, String(task.screenshot_url || '')]
       );
 
@@ -855,11 +942,15 @@ export async function reviewWhatsappTask(req: AuthenticatedRequest, res: Respons
         );
       }
 
-      // ONLY credit if approving and user has NEVER received the reward before!
+      // Credit reward if approving and user has not received the reward transaction yet
       let credited = false;
-      if (approve && rewardAmount > 0 && !alreadyHasReward) {
+      if (approve && !alreadyHasReward) {
         await conn.query(
-          'UPDATE users SET balance = balance + ?, total_earned = total_earned + ?, task_reward_earned = task_reward_earned + ? WHERE id = ?',
+          `UPDATE users SET
+             balance = balance + ?,
+             total_earned = total_earned + ?,
+             task_reward_earned = task_reward_earned + ?
+           WHERE id = ?`,
           [rewardAmount, rewardAmount, rewardAmount, userId]
         );
         await conn.query(
@@ -872,7 +963,7 @@ export async function reviewWhatsappTask(req: AuthenticatedRequest, res: Respons
 
       return {
         status: decision,
-        rewardAmount: credited ? rewardAmount : 0,
+        rewardAmount: credited ? rewardAmount : (alreadyHasReward ? 0 : rewardAmount),
         alreadyReviewed: false,
         credited,
         alreadyHadReward: alreadyHasReward,
@@ -884,6 +975,128 @@ export async function reviewWhatsappTask(req: AuthenticatedRequest, res: Respons
     const code = (err as Error & { statusCode?: number }).statusCode || 500;
     res.status(code).json({
       error: err instanceof Error ? err.message : 'Failed to review WhatsApp task.',
+    });
+  }
+}
+
+export async function submitWhatsappTask(req: AuthenticatedRequest, res: Response): Promise<void> {
+  if (!req.authUser) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+  const screenshotUrl = String(req.body?.screenshotUrl || '').trim();
+  if (!screenshotUrl) {
+    res.status(400).json({ error: 'screenshotUrl is required.' });
+    return;
+  }
+
+  try {
+    await ensureSchema();
+    const result = await withTransaction(async (conn) => {
+      const uid = req.authUser!.id;
+
+      // 1. Check if user already claimed the reward
+      const [existingTx] = await conn.query<RowDataPacket[]>(
+        "SELECT id FROM transactions WHERE user_id = ? AND type = 'whatsapp_reward' LIMIT 1",
+        [uid]
+      );
+      if (existingTx.length > 0) {
+        const err = new Error('You have already received this one-time WhatsApp channel reward.');
+        (err as Error & { statusCode?: number }).statusCode = 400;
+        throw err;
+      }
+
+      // 2. Check if user already has an approved task
+      const [existingApproved] = await conn.query<RowDataPacket[]>(
+        "SELECT id FROM whatsapp_tasks WHERE user_id = ? AND status = 'approved' LIMIT 1",
+        [uid]
+      );
+      if (existingApproved.length > 0) {
+        const err = new Error('Your WhatsApp task has already been approved.');
+        (err as Error & { statusCode?: number }).statusCode = 400;
+        throw err;
+      }
+
+      // 3. Check if user already has a pending task
+      const [existingPending] = await conn.query<RowDataPacket[]>(
+        "SELECT * FROM whatsapp_tasks WHERE user_id = ? AND status = 'pending' LIMIT 1",
+        [uid]
+      );
+      if (existingPending.length > 0) {
+        return { task: existingPending[0], alreadyPending: true };
+      }
+
+      const [settingsRows] = await conn.query<RowDataPacket[]>(
+        'SELECT whatsapp_reward_amount FROM platform_settings WHERE id = 1 LIMIT 1'
+      );
+      const rewardAmount = Math.max(1, Number(settingsRows[0]?.whatsapp_reward_amount ?? 50));
+      const taskId = generateUuid();
+      const nowDt = toMysqlDatetime(new Date());
+
+      await conn.query(
+        `INSERT INTO whatsapp_tasks (
+          id, user_id, user_name, user_phone, screenshot_url, reward_amount, status, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`,
+        [
+          taskId,
+          uid,
+          req.authUser!.name,
+          req.authUser!.phone,
+          screenshotUrl,
+          rewardAmount,
+          nowDt,
+        ]
+      );
+
+      await conn.query(
+        `INSERT INTO profiles (user_id, whatsapp_reward_status, whatsapp_screenshot_url)
+         VALUES (?, 'pending', ?)
+         ON DUPLICATE KEY UPDATE
+           whatsapp_reward_status = 'pending',
+           whatsapp_screenshot_url = VALUES(whatsapp_screenshot_url)`,
+        [uid, screenshotUrl]
+      );
+
+      return {
+        task: {
+          id: taskId,
+          userId: uid,
+          userName: req.authUser!.name,
+          userPhone: req.authUser!.phone,
+          screenshotUrl,
+          rewardAmount,
+          status: 'pending',
+          createdAt: new Date().toISOString(),
+        },
+        alreadyPending: false,
+      };
+    });
+
+    res.status(201).json({ ok: true, ...result });
+  } catch (err) {
+    const code = (err as Error & { statusCode?: number }).statusCode || 500;
+    res.status(code).json({
+      error: err instanceof Error ? err.message : 'Failed to submit WhatsApp task.',
+    });
+  }
+}
+
+export async function triggerReconcileCommissions(
+  _req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  try {
+    await ensureSchema();
+    const result = await reconcileMissingReferralCommissions();
+    const whatsappTasksRecovered = await fixUncreditedApprovedWhatsappTasks();
+    res.json({
+      ok: true,
+      ...result,
+      whatsappTasksRecovered,
+    });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Reconciliation failed.',
     });
   }
 }
@@ -1271,52 +1484,19 @@ export async function activateAdminUserPlan(req: AuthenticatedRequest, res: Resp
         );
       }
 
-      if (mode === 'standard') {
-        const rates = [
-          { level: 1, pct: Number(settings.level1_percent ?? 0) },
-          { level: 2, pct: Number(settings.level2_percent ?? 0) },
-          { level: 3, pct: Number(settings.level3_percent ?? 0) },
-        ];
-        const visitedIds = new Set<string>([userId]);
-        let currentRef = targetUser.referred_by_code ? String(targetUser.referred_by_code).trim() : null;
+      const shouldDistributeCommission =
+        mode === 'standard' ||
+        b.distributeCommission === true ||
+        (mode === 'direct' && planType === 'user' && b.distributeCommission !== false);
 
-        for (const { level, pct } of rates) {
-          if (!currentRef) break;
-          const [uplineRows] = await conn.query<RowDataPacket[]>(
-            'SELECT id, referred_by_code FROM users WHERE UPPER(TRIM(referral_code)) = UPPER(TRIM(?)) LIMIT 1 FOR UPDATE',
-            [currentRef]
-          );
-          if (!uplineRows.length) break;
-          const upline = uplineRows[0];
-          const uplineId = String(upline.id);
-          if (visitedIds.has(uplineId)) break;
-          visitedIds.add(uplineId);
-
-          const commission = Math.round((investedAmount * pct) / 100);
-          if (commission > 0) {
-            await conn.query(
-              `UPDATE users SET
-                balance = balance + ?,
-                total_earned = total_earned + ?,
-                referral_commission_earned = referral_commission_earned + ?
-               WHERE id = ?`,
-              [commission, commission, commission, uplineId]
-            );
-            await conn.query(
-              `INSERT INTO transactions (id, user_id, type, title, amount, meta, created_at)
-               VALUES (?, ?, 'referral_commission', ?, ?, ?, ?)`,
-              [
-                generateUuid(),
-                uplineId,
-                `Level ${level} Commission (${String(targetUser.name)})`,
-                commission,
-                `${pct}% of Rs. ${investedAmount.toLocaleString()} plan activation`,
-                nowDt,
-              ]
-            );
-          }
-          currentRef = upline.referred_by_code ? String(upline.referred_by_code).trim() : null;
-        }
+      if (shouldDistributeCommission) {
+        await distributeUplineReferralCommissions(
+          conn,
+          userId,
+          String(targetUser.name || 'Team Member'),
+          investedAmount,
+          nowDt
+        );
       }
 
       return {

@@ -36,6 +36,7 @@ import {
   markThreadChatReadApi,
   moderateAdminUserApi,
   pullRemoteState,
+  reconcileCommissionsApi,
   restoreDoublePlanUsersApi,
   reviewDepositApi,
   reviewProofApi,
@@ -174,6 +175,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [apSelectedPlanId, setApSelectedPlanId] = useState(db.plans[0]?.id || '');
   const [apPlanType, setApPlanType] = useState<'user' | 'leader'>('user');
   const [apLevel1Target, setApLevel1Target] = useState('5000');
+  const [apDistributeCommission, setApDistributeCommission] = useState(true);
 
   const lookupUserForActivePlan = db.users.find(
     (u) =>
@@ -182,6 +184,40 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   );
 
   const [activatingPlan, setActivatingPlan] = useState(false);
+  const [reconcilingCommissions, setReconcilingCommissions] = useState(false);
+
+  const handleReconcileCommissions = async () => {
+    if (reconcilingCommissions) return;
+    setReconcilingCommissions(true);
+    try {
+      const res = await reconcileCommissionsApi();
+      if (!res.ok) {
+        showToast({
+          type: 'error',
+          title: 'Reconciliation Failed',
+          message: res.error || 'Failed to reconcile commissions.',
+        });
+        return;
+      }
+      const fixed = res.fixedCount || 0;
+      const credited = res.totalCredited || 0;
+      const whatsapp = res.whatsappTasksRecovered || 0;
+      flashNotice(
+        `Reconciliation complete: Fixed ${fixed} referral commissions (+Rs. ${credited.toLocaleString()}) & credited ${whatsapp} WhatsApp task rewards.`
+      );
+      showToast({
+        type: 'success',
+        title: 'Commissions & Rewards Reconciled',
+        message: `Fixed ${fixed} referral commissions (Rs. ${credited.toLocaleString()}) and ${whatsapp} WhatsApp task rewards.`,
+      });
+      const fresh = await pullRemoteState(db.settings);
+      if (fresh) {
+        onUpdateDb(fresh, { skipRemote: true });
+      }
+    } finally {
+      setReconcilingCommissions(false);
+    }
+  };
 
   const handleActivateAdminPlan = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -199,12 +235,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setActivatingPlan(true);
     try {
       const targetLevel1 = apPlanType === 'leader' ? Number(apLevel1Target) || 5000 : undefined;
+      const isUserPlan = apPlanType === 'user';
+      const shouldDistribute = isUserPlan ? apDistributeCommission : false;
+
       const res = await activateAdminUserPlanApi({
         userId: lookupUserForActivePlan.id,
         planId: plan.id,
-        mode: 'direct',
+        mode: shouldDistribute ? 'standard' : 'direct',
         planType: apPlanType,
         level1Target: targetLevel1,
+        distributeCommission: shouldDistribute,
       });
       if (!res.ok) {
         showToast({ type: 'error', title: 'Activation Failed', message: res.error || 'Failed to activate plan in MySQL.' });
@@ -212,8 +252,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       }
 
       flashNotice(
-        apPlanType === 'user'
-          ? `Activated ${plan.name} for ${lookupUserForActivePlan.name} (No upline commission).`
+        isUserPlan
+          ? shouldDistribute
+            ? `Activated ${plan.name} for ${lookupUserForActivePlan.name} with Upline Referral Commissions distributed.`
+            : `Activated ${plan.name} for ${lookupUserForActivePlan.name} (Direct - No upline commission).`
           : `Activated ${plan.name} (Leader Plan) for ${lookupUserForActivePlan.name}. 24h Target: Rs. ${Number(targetLevel1 || 5000).toLocaleString()}.`
       );
       setApPhoneInput('');
@@ -635,6 +677,47 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             : []),
           ...nextTx,
         ];
+
+        // Optimistically credit referral commissions to Level 1, Level 2, Level 3 uplines
+        const rates = [
+          { level: 1, pct: Number(db.settings.level1Percent) || 0 },
+          { level: 2, pct: Number(db.settings.level2Percent) || 0 },
+          { level: 3, pct: Number(db.settings.level3Percent) || 0 },
+        ];
+        const depositor = db.users.find((u) => u.id === dep.userId);
+        const visitedIds = new Set<string>([dep.userId]);
+        let currentRef = depositor?.referredByCode ? depositor.referredByCode.trim().toUpperCase() : null;
+
+        for (const { level, pct } of rates) {
+          if (!currentRef || pct <= 0) break;
+          const uplineIdx = nextUsers.findIndex(
+            (u) => u.referralCode.trim().toUpperCase() === currentRef
+          );
+          if (uplineIdx === -1) break;
+          const upline = nextUsers[uplineIdx];
+          if (visitedIds.has(upline.id)) break;
+          visitedIds.add(upline.id);
+
+          const commission = Math.round((dep.amount * pct) / 100);
+          if (commission > 0) {
+            nextUsers[uplineIdx] = {
+              ...upline,
+              balance: upline.balance + commission,
+              totalEarned: upline.totalEarned + commission,
+              referralCommissionEarned: upline.referralCommissionEarned + commission,
+            };
+            nextTx.unshift({
+              id: generateId(),
+              userId: upline.id,
+              type: 'referral_commission',
+              title: `Level ${level} Commission (${dep.userName})`,
+              amount: commission,
+              meta: `${pct}% of Rs. ${dep.amount.toLocaleString()} plan activation`,
+              createdAt: now.toISOString(),
+            });
+          }
+          currentRef = upline.referredByCode ? upline.referredByCode.trim().toUpperCase() : null;
+        }
       }
 
       const optimisticDb: AppDatabase = {
@@ -3105,17 +3188,31 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </p>
               </div>
 
-              {/* Dedicated Fix 10 Users Double Profit Button */}
-              <button
-                type="button"
-                disabled={restoringUsers}
-                onClick={handleRestoreDoublePlanUsers}
-                className="royal-sheen-btn px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-[#1E0B36] font-bold text-xs shadow-md cursor-pointer shrink-0 disabled:opacity-50 flex items-center gap-1.5 self-start sm:self-auto"
-                title="10 users ka double profit remove karein aur legitimate single profit balance set karein"
-              >
-                <RoyalSvg kind="check" className="w-4 h-4" />
-                {restoringUsers ? 'Fixing Profits...' : 'Fix 10 Users Double Profit'}
-              </button>
+              <div className="flex flex-wrap gap-2">
+                {/* Dedicated Reconcile Missing Commissions Button */}
+                <button
+                  type="button"
+                  disabled={reconcilingCommissions}
+                  onClick={handleReconcileCommissions}
+                  className="royal-sheen-btn px-4 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-[#1E0B36] font-bold text-xs shadow-md cursor-pointer shrink-0 disabled:opacity-50 flex items-center gap-1.5 self-start sm:self-auto"
+                  title="Check and credit any missing referral commissions & recover approved WhatsApp rewards"
+                >
+                  <RoyalSvg kind="check" className="w-4 h-4" />
+                  {reconcilingCommissions ? 'Fixing Commissions...' : 'Fix Missing Referral Commissions'}
+                </button>
+
+                {/* Dedicated Fix 10 Users Double Profit Button */}
+                <button
+                  type="button"
+                  disabled={restoringUsers}
+                  onClick={handleRestoreDoublePlanUsers}
+                  className="royal-sheen-btn px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-[#1E0B36] font-bold text-xs shadow-md cursor-pointer shrink-0 disabled:opacity-50 flex items-center gap-1.5 self-start sm:self-auto"
+                  title="10 users ka double profit remove karein aur legitimate single profit balance set karein"
+                >
+                  <RoyalSvg kind="check" className="w-4 h-4" />
+                  {restoringUsers ? 'Fixing Profits...' : 'Fix 10 Users Double Profit'}
+                </button>
+              </div>
             </div>
 
             <form onSubmit={handleActivateAdminPlan} className="space-y-4">
@@ -3196,7 +3293,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   >
                     <span className="block text-sm font-bold">User Plan</span>
                     <span className="text-xs opacity-90 block mt-0.5">
-                      Activates plan immediately. No upline referral commission is paid out.
+                      Activates plan immediately. Distributes Level 1, 2 &amp; 3 upline referral commissions.
                     </span>
                   </button>
 
@@ -3215,6 +3312,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     </span>
                   </button>
                 </div>
+
+                {apPlanType === 'user' && (
+                  <label className="flex items-center gap-2 text-xs font-semibold text-[#FDE68A] cursor-pointer pt-1 px-1">
+                    <input
+                      type="checkbox"
+                      checked={apDistributeCommission}
+                      onChange={(e) => setApDistributeCommission(e.target.checked)}
+                      className="rounded border-[#FDE68A]/40 text-amber-500"
+                    />
+                    <span>Distribute Upline Referral Commissions (L1: {db.settings.level1Percent}%, L2: {db.settings.level2Percent}%, L3: {db.settings.level3Percent}%)</span>
+                  </label>
+                )}
               </div>
 
               {/* Extra Form if Leader selected */}

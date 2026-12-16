@@ -897,17 +897,19 @@ export interface DownlineLevelData {
 }
 
 export function getTeamDownline(db: AppDatabase, user: User): DownlineLevelData {
-  const code = user.referralCode.toUpperCase();
-  const level1 = db.users.filter((u) => u.referredByCode?.toUpperCase() === code);
-  const l1Codes = new Set(level1.map((u) => u.referralCode.toUpperCase()));
+  const code = (user.referralCode || '').trim().toUpperCase();
+  const level1 = db.users.filter(
+    (u) => (u.referredByCode || '').trim().toUpperCase() === code
+  );
+  const l1Codes = new Set(level1.map((u) => (u.referralCode || '').trim().toUpperCase()));
 
   const level2 = db.users.filter(
-    (u) => u.referredByCode && l1Codes.has(u.referredByCode.toUpperCase())
+    (u) => u.referredByCode && l1Codes.has(u.referredByCode.trim().toUpperCase())
   );
-  const l2Codes = new Set(level2.map((u) => u.referralCode.toUpperCase()));
+  const l2Codes = new Set(level2.map((u) => (u.referralCode || '').trim().toUpperCase()));
 
   const level3 = db.users.filter(
-    (u) => u.referredByCode && l2Codes.has(u.referredByCode.toUpperCase())
+    (u) => u.referredByCode && l2Codes.has(u.referredByCode.trim().toUpperCase())
   );
 
   const sumInvested = (list: User[]) => list.reduce((acc, item) => acc + item.totalInvested, 0);
