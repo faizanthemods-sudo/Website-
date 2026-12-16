@@ -492,7 +492,6 @@ export async function ensureSchema(): Promise<void> {
     WHERE up1.activated_at > up2.activated_at OR (up1.activated_at = up2.activated_at AND up1.id > up2.id)
   `);
 
-  await executeTargetUsersRebalance(db);
   await cleanupDuplicateWhatsappRewards(db);
 
   schemaInitialized = true;

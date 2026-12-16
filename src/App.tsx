@@ -33,8 +33,6 @@ import {
   loadDatabase,
   loadScreenPreferences,
   loadSession,
-  processDuePlanIncomes,
-  processTeamLeaderTargets,
   purgeExpiredRelayMessages,
   saveDatabase,
   saveScreenPreferences,
@@ -120,9 +118,7 @@ function scrollViewportToTop(smooth = false): void {
 export default function App() {
   const [db, setDb] = useState<AppDatabase>(() => {
     const initial = loadDatabase();
-    const { db: withIncomes } = processDuePlanIncomes(initial);
-    const { db: withTargets } = processTeamLeaderTargets(withIncomes);
-    const { db: cleaned } = purgeExpiredRelayMessages(withTargets);
+    const { db: cleaned } = purgeExpiredRelayMessages(initial);
     return cleaned;
   });
 
@@ -259,8 +255,7 @@ export default function App() {
           const remote = await hydrateDatabaseFromServer();
           if (!active) return;
           if (remote) {
-            const { db: withIncomes } = processDuePlanIncomes(remote);
-            const { db: cleaned } = purgeExpiredRelayMessages(withIncomes);
+            const { db: cleaned } = purgeExpiredRelayMessages(remote);
             setDb(cleaned);
             syncSelectiveCaches(cleaned, sessionUser.id);
           }
@@ -331,8 +326,7 @@ export default function App() {
       ) {
         return;
       }
-      const { db: withIncomes } = processDuePlanIncomes(remote);
-      const { db: cleaned } = purgeExpiredRelayMessages(withIncomes);
+      const { db: cleaned } = purgeExpiredRelayMessages(remote);
       dbRef.current = cleaned;
       setDb(cleaned);
       syncSelectiveCaches(cleaned, curSession.authUserId);
@@ -359,18 +353,14 @@ export default function App() {
     };
   }, []);
 
-  // Periodic background processor for 24-hour plan cycles, leader target verification & expired message cleanup
+  // Periodic cleanup for expired local chat relay messages
   useEffect(() => {
     const interval = window.setInterval(() => {
       const prev = dbRef.current;
-      const incomeRes = processDuePlanIncomes(prev);
-      const targetRes = processTeamLeaderTargets(incomeRes.db);
-      const purgeRes = purgeExpiredRelayMessages(targetRes.db);
-      if (incomeRes.updated || targetRes.updated || purgeRes.purged) {
-        lastLocalMutationRef.current = Date.now();
+      const purgeRes = purgeExpiredRelayMessages(prev);
+      if (purgeRes.purged) {
         dbRef.current = purgeRes.db;
         setDb(purgeRes.db);
-        void saveDatabase(purgeRes.db, prev);
       }
     }, 15000);
     return () => window.clearInterval(interval);
@@ -467,8 +457,7 @@ export default function App() {
 
   const handleAuthComplete = (user: User, freshDb: AppDatabase) => {
     lastLocalMutationRef.current = Date.now();
-    const { db: withIncomes, updated: incomesUpdated } = processDuePlanIncomes(freshDb);
-    const { db: cleaned, purged: relayUpdated } = purgeExpiredRelayMessages(withIncomes);
+    const { db: cleaned } = purgeExpiredRelayMessages(freshDb);
 
     const nextSession: SessionState = { authUserId: user.id, impersonatedUserId: null };
     setSession(nextSession);
@@ -476,9 +465,6 @@ export default function App() {
     dbRef.current = cleaned;
     setDb(cleaned);
     setIsRemoteHydrated(true);
-    if (incomesUpdated || relayUpdated) {
-      void saveDatabase(cleaned, freshDb);
-    }
     syncSelectiveCaches(cleaned, user.id);
     // Both normal users and admins land on the main website Home dashboard; Admin accesses Admin Panel from More -> Admin Access
     nextScrollSmoothRef.current = false;

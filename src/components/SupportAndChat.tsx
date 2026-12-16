@@ -416,7 +416,7 @@ export const SupportPage: React.FC<SupportPageProps> = ({
 interface LiveChatPageProps {
   db: AppDatabase;
   currentUser: User;
-  onUpdateDb: (next: AppDatabase) => void;
+  onUpdateDb: (next: AppDatabase, options?: { skipRemote?: boolean }) => void;
   onMarkThreadReadLocal?: (userId: string) => void;
   onBack: () => void;
 }
@@ -661,10 +661,13 @@ export const LiveChatPage: React.FC<LiveChatPageProps> = ({
     setText('');
     setSelectedPhotoPreview(null);
 
-    onUpdateDb({
-      ...dbRef.current,
-      chatRelayQueue: [...dbRef.current.chatRelayQueue, msg],
-    });
+    onUpdateDb(
+      {
+        ...dbRef.current,
+        chatRelayQueue: [...dbRef.current.chatRelayQueue, msg],
+      },
+      { skipRemote: true }
+    );
 
     const res = await sendChatMessageDirectly(msg);
     if (!res.ok && res.code === 'CHAT_BLOCKED') {

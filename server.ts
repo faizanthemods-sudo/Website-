@@ -4,6 +4,7 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { checkDatabaseConnection } from './server/config/db';
+import { processServerDueIncomesAndTargets } from './server/models/malikaModel';
 import apiRoutes from './server/routes/apiRoutes';
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -72,6 +73,10 @@ async function startServer() {
     void checkDatabaseConnection().then((status) => {
       if (status.ok) {
         console.log('MySQL connection verified and schema ready.');
+        void processServerDueIncomesAndTargets(true).catch(() => {});
+        setInterval(() => {
+          void processServerDueIncomesAndTargets(true).catch(() => {});
+        }, 30000);
       } else {
         console.warn(`MySQL standby (${status.error || 'configure DB_HOST/DB_USER/DB_NAME in .env'})`);
       }

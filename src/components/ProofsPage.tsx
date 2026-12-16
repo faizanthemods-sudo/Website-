@@ -1,8 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { uploadImageToImgBB } from '../lib/imgbb';
-import { generateId } from '../lib/store';
-import { deleteProofFromApi } from '../lib/api';
+import { createProofApi, deleteProofFromApi } from '../lib/api';
 import type { AppDatabase, ScreenPreferences, User, WithdrawalProof } from '../types';
 import {
   NavPngIcon,
@@ -20,19 +19,19 @@ interface ProofUploadModalProps {
   onClose: () => void;
   db: AppDatabase;
   currentUser: User;
-  onUpdateDb: (next: AppDatabase) => void;
+  onUpdateDb: (next: AppDatabase, options?: { skipRemote?: boolean }) => void;
 }
 
 export const ProofUploadModal: React.FC<ProofUploadModalProps> = ({
   isOpen,
   onClose,
   db,
-  currentUser,
   onUpdateDb,
 }) => {
   const [screenshotUrl, setScreenshotUrl] = useState('');
   const [comment, setComment] = useState('');
   const [uploading, setUploading] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -64,8 +63,9 @@ export const ProofUploadModal: React.FC<ProofUploadModalProps> = ({
     }
   };
 
-  const handleSubmitProof = (e: React.FormEvent) => {
+  const handleSubmitProof = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setError('');
     if (!screenshotUrl) {
       const msg = 'Please upload your withdrawal screenshot first.';
@@ -80,32 +80,36 @@ export const ProofUploadModal: React.FC<ProofUploadModalProps> = ({
       return;
     }
 
-    const nextDb: AppDatabase = {
-      ...db,
-      proofs: [
-        {
-          id: generateId(),
-          userId: currentUser.id,
-          userName: currentUser.name,
-          screenshotUrl,
-          comment: comment.trim(),
-          rewardAmount: 0,
-          status: 'pending',
-          createdAt: new Date().toISOString(),
-        },
-        ...db.proofs,
-      ],
-    };
+    setSubmitting(true);
+    try {
+      const res = await createProofApi({
+        screenshotUrl,
+        comment: comment.trim(),
+      });
+      if (!res.ok || !res.proof) {
+        const msg = res.error || 'Could not submit withdrawal proof.';
+        setError(msg);
+        showToast({ type: 'error', title: 'Submission Failed', message: msg });
+        return;
+      }
 
-    onUpdateDb(nextDb);
-    setScreenshotUrl('');
-    setComment('');
-    onClose();
-    showToast({
-      type: 'success',
-      title: 'Screenshot Submitted',
-      message: 'Your withdrawal proof was submitted! Once Admin approves it, it appears in Proofs with a Rs. 1–10 reward.',
-    });
+      const nextDb: AppDatabase = {
+        ...db,
+        proofs: [res.proof, ...db.proofs],
+      };
+
+      onUpdateDb(nextDb, { skipRemote: true });
+      setScreenshotUrl('');
+      setComment('');
+      onClose();
+      showToast({
+        type: 'success',
+        title: 'Screenshot Submitted',
+        message: 'Your withdrawal proof was submitted! Once Admin approves it, it appears in Proofs with a Rs. 1–10 reward.',
+      });
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   if (typeof document === 'undefined' || !isOpen) return null;
@@ -200,11 +204,11 @@ export const ProofUploadModal: React.FC<ProofUploadModalProps> = ({
 
             <button
               type="submit"
-              disabled={uploading || !screenshotUrl}
+              disabled={uploading || submitting || !screenshotUrl}
               className="w-full min-h-[46px] rounded-xl royal-sheen-btn royal-btn-gold font-extrabold text-sm disabled:opacity-45 cursor-pointer flex items-center justify-center gap-2"
             >
               <ProofsPngIcon name="trophy" alt="Submit Proof" glow={false} className="w-5 h-5" />
-              <span>Submit Screenshot</span>
+              <span>{submitting ? 'Submitting...' : 'Submit Screenshot'}</span>
             </button>
           </form>
         </div>
@@ -221,7 +225,7 @@ interface ProofsPageProps {
   db: AppDatabase;
   currentUser: User;
   screenPrefs: ScreenPreferences;
-  onUpdateDb: (next: AppDatabase) => void;
+  onUpdateDb: (next: AppDatabase, options?: { skipRemote?: boolean }) => void;
   onModalOpenChange?: (isOpen: boolean) => void;
   onOpenUploadProof?: () => void;
 }
@@ -274,7 +278,7 @@ export const ProofsPage: React.FC<ProofsPageProps> = ({
       ...db,
       proofs: db.proofs.filter((p) => p.id !== target.id),
     };
-    onUpdateDb(nextDb);
+    onUpdateDb(nextDb, { skipRemote: true });
 
     if (previewProof?.id === target.id) {
       setPreviewProof(null);

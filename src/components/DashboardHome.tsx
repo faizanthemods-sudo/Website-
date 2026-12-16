@@ -20,7 +20,7 @@ interface DashboardHomeProps {
   currentUser: User;
   isBalanceSyncing?: boolean;
   screenPrefs: ScreenPreferences;
-  onUpdateDb: (next: AppDatabase) => void;
+  onUpdateDb: (next: AppDatabase, options?: { skipRemote?: boolean }) => void;
   onNavigate: (tab: AppTab) => void;
   onOpenPromoFromHome: () => void;
   onOpenPlanList: () => void;
@@ -389,18 +389,44 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
     };
   }, [currentUser.id, db.userPlans.length, currentUser.totalInvested]);
 
-  // Trigger Dashboard notification popup 0.50 seconds (500ms) after user lands on Dashboard
+  // Trigger Dashboard notification popup once per session 0.50 seconds (500ms) after user lands on Dashboard
+  const noticeSessionKey = `malika_notice_dismissed_${currentUser.id}`;
   useEffect(() => {
+    try {
+      if (typeof window !== 'undefined' && window.sessionStorage.getItem(noticeSessionKey) === '1') {
+        return;
+      }
+    } catch {
+      // Ignore storage errors
+    }
     const timer = window.setTimeout(() => {
       setShowNoticeModal(true);
     }, 500);
     return () => window.clearTimeout(timer);
-  }, []);
+  }, [noticeSessionKey]);
+
+  const handleCloseNoticeModal = () => {
+    setShowNoticeModal(false);
+    try {
+      if (typeof window !== 'undefined') {
+        window.sessionStorage.setItem(noticeSessionKey, '1');
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  };
 
   // Also show offer popup right away if Admin activates Plan Discount while user is on Dashboard
   useEffect(() => {
     const isNowOn = Boolean(db.settings.discountEnabled);
     if (isNowOn && !prevDiscountEnabledRef.current) {
+      try {
+        if (typeof window !== 'undefined') {
+          window.sessionStorage.removeItem(noticeSessionKey);
+        }
+      } catch {
+        // Ignore storage errors
+      }
       const timer = window.setTimeout(() => {
         setShowNoticeModal(true);
       }, 350);
@@ -408,7 +434,7 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
       return () => window.clearTimeout(timer);
     }
     prevDiscountEnabledRef.current = isNowOn;
-  }, [db.settings.discountEnabled]);
+  }, [db.settings.discountEnabled, noticeSessionKey]);
 
   const isOfferTheme = Boolean(db.settings.discountEnabled);
   const discountPct = db.settings.discountPercent || 10;
@@ -511,11 +537,14 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
           : u
       );
 
-      onUpdateDb({
-        ...db,
-        users: nextUsers,
-        whatsappTasks: [submission, ...db.whatsappTasks.filter((t) => t.id !== submission.id)],
-      });
+      onUpdateDb(
+        {
+          ...db,
+          users: nextUsers,
+          whatsappTasks: [submission, ...db.whatsappTasks.filter((t) => t.id !== submission.id)],
+        },
+        { skipRemote: true }
+      );
 
       const okMsg = 'Screenshot uploaded and submitted for Admin review.';
       setTaskMsg(okMsg);
@@ -616,7 +645,7 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
       <DashboardNoticeModal
         isOpen={showNoticeModal}
         db={db}
-        onClose={() => setShowNoticeModal(false)}
+        onClose={handleCloseNoticeModal}
         onGoToPlans={() => onNavigate('plans')}
       />
 

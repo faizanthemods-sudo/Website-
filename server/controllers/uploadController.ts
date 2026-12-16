@@ -6,13 +6,15 @@ import crypto from 'crypto';
 import { ensureSchema, generateUuid, getDbPool, toMysqlDatetime } from '../config/db';
 import type { AuthenticatedRequest } from '../middleware/auth';
 
-const ALLOWED_MIME_TYPES = new Set([
-  'image/jpeg',
-  'image/jpg',
-  'image/png',
-  'image/webp',
-  'image/gif',
-]);
+const MIME_EXTENSION_MAP: Record<string, string> = {
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+};
+
+const ALLOWED_MIME_TYPES = new Set(Object.keys(MIME_EXTENSION_MAP));
 
 export const uploadMiddleware = multer({
   storage: multer.memoryStorage(),
@@ -109,7 +111,8 @@ export async function uploadImageToImgbbServer(
       if (!fs.existsSync(uploadsDir)) {
         fs.mkdirSync(uploadsDir, { recursive: true });
       }
-      const ext = path.extname(file.originalname || '.jpg') || '.jpg';
+      const mime = file.mimetype.toLowerCase();
+      const ext = MIME_EXTENSION_MAP[mime] || '.jpg';
       const filename = `img_${Date.now()}_${crypto.randomBytes(4).toString('hex')}${ext}`;
       const filePath = path.join(uploadsDir, filename);
       fs.writeFileSync(filePath, file.buffer);

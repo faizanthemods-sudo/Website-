@@ -452,7 +452,7 @@ export const TeamPage: React.FC<TeamPageProps> = ({ db, currentUser, screenPrefs
                           : 'No Deposit'}
                       </span>
                       <span className="block text-[10px] font-mono text-[#FDE68A] tabular-nums">
-                        Comm: Rs. {estCommission.toLocaleString()}
+                        Est. Comm: Rs. {estCommission.toLocaleString()}
                       </span>
                     </div>
                     <RoyalSvg kind="chevron" className="w-4 h-4 text-[#FDE68A]" />
@@ -516,7 +516,7 @@ export const TeamPage: React.FC<TeamPageProps> = ({ db, currentUser, screenPrefs
 
                     <div className="bg-[#1B0738]/80 rounded-xl p-3 border border-emerald-400/35">
                       <span className="block text-[11px] text-purple-200/80">
-                        Your Commission ({levelRates[activeLevel]}%)
+                        Est. Commission ({levelRates[activeLevel]}%)
                       </span>
                       <span className="font-mono font-bold text-sm text-emerald-300 tabular-nums block mt-0.5">
                         Rs.{' '}

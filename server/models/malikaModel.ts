@@ -1,4 +1,4 @@
-import type { PoolConnection, RowDataPacket } from 'mysql2/promise';
+import type { PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import {
   ensureSchema,
   getDbPool,
@@ -389,8 +389,159 @@ export async function getPublicBootstrapData(): Promise<{
   };
 }
 
+let inFlightIncomeJob: Promise<void> | null = null;
+let lastIncomeJobAt = 0;
+
+export async function processServerDueIncomesAndTargets(force = false): Promise<void> {
+  const now = Date.now();
+  if (!force && inFlightIncomeJob) {
+    return inFlightIncomeJob;
+  }
+  if (!force && now - lastIncomeJobAt < 4000) {
+    return;
+  }
+
+  const run = (async () => {
+    await ensureSchema();
+    const nowMs = Date.now();
+    const dayMs = 24 * 60 * 60 * 1000;
+
+    await withTransaction(async (conn) => {
+      // 1. Evaluate active 24-hour Team Leader target plans first
+      const [leaderPlanRows] = await conn.query<RowDataPacket[]>(
+        `SELECT up.*, u.referral_code AS owner_referral_code
+         FROM user_plans up
+         JOIN users u ON u.id = up.user_id
+         WHERE up.status = 'active'
+           AND up.is_leader_plan = 1
+           AND up.target_achieved = 0
+           AND up.target_deadline IS NOT NULL
+         FOR UPDATE`
+      );
+
+      for (const lp of leaderPlanRows) {
+        const deadlineMs = new Date(toIsoString(lp.target_deadline)).getTime();
+        const targetAmt = Math.max(0, Number(lp.team_leader_target ?? 0));
+        const ownerRefCode = String(lp.owner_referral_code || '').trim();
+        let l1Volume = 0;
+
+        if (ownerRefCode) {
+          const [volRows] = await conn.query<RowDataPacket[]>(
+            `SELECT COALESCE(SUM(up_l1.invested_amount), 0) AS total_vol
+             FROM user_plans up_l1
+             JOIN users u_l1 ON u_l1.id = up_l1.user_id
+             WHERE u_l1.id <> ?
+               AND UPPER(TRIM(COALESCE(u_l1.referred_by_code, ''))) = UPPER(TRIM(?))
+               AND up_l1.activated_at >= ?
+               AND up_l1.activated_at <= ?`,
+            [
+              String(lp.user_id),
+              ownerRefCode,
+              toMysqlDatetime(toIsoString(lp.activated_at)),
+              toMysqlDatetime(toIsoString(lp.target_deadline)),
+            ]
+          );
+          l1Volume = Number(volRows[0]?.total_vol ?? 0);
+        }
+
+        if (targetAmt > 0 && l1Volume >= targetAmt) {
+          await conn.query('UPDATE user_plans SET target_achieved = 1 WHERE id = ?', [String(lp.id)]);
+        } else if (nowMs >= deadlineMs) {
+          await conn.query("UPDATE user_plans SET status = 'expired' WHERE id = ?", [String(lp.id)]);
+        }
+      }
+
+      // 2. Process all due 24-hour payout cycles atomically with idempotent transaction keys
+      const [activePlanRows] = await conn.query<RowDataPacket[]>(
+        "SELECT * FROM user_plans WHERE status = 'active' FOR UPDATE"
+      );
+
+      for (const up of activePlanRows) {
+        const uid = String(up.user_id);
+        const neverExpire = Boolean(up.never_expire);
+        const expiresAtMs = up.expires_at ? new Date(toIsoString(up.expires_at)).getTime() : null;
+        let nextPayoutMs = new Date(toIsoString(up.next_payout_at)).getTime();
+
+        if (!neverExpire && expiresAtMs && expiresAtMs <= nowMs && nextPayoutMs > nowMs) {
+          await conn.query("UPDATE user_plans SET status = 'completed' WHERE id = ?", [String(up.id)]);
+          continue;
+        }
+
+        if (nextPayoutMs > nowMs) continue;
+
+        let cyclesEarned = 0;
+        let lastPayoutIso: string | null = null;
+        while (nextPayoutMs <= nowMs) {
+          if (!neverExpire && expiresAtMs && nextPayoutMs > expiresAtMs) break;
+          cyclesEarned += 1;
+          lastPayoutIso = new Date(nextPayoutMs).toISOString();
+          nextPayoutMs += dayMs;
+          if (cyclesEarned >= 30) break;
+        }
+
+        if (cyclesEarned > 0) {
+          const prevCycles = Number(up.total_cycles_paid ?? 0);
+          const newTotalCycles = prevCycles + cyclesEarned;
+          const profit = Number(up.daily_profit) * cyclesEarned;
+          const expiredNow = !neverExpire && expiresAtMs && expiresAtMs <= nowMs;
+
+          await conn.query(
+            `UPDATE user_plans
+             SET total_cycles_paid = ?, last_payout_at = ?, next_payout_at = ?, status = ?
+             WHERE id = ?`,
+            [
+              newTotalCycles,
+              toMysqlDatetime(lastPayoutIso),
+              toMysqlDatetime(new Date(nextPayoutMs)),
+              expiredNow ? 'completed' : 'active',
+              String(up.id),
+            ]
+          );
+
+          const [txRes] = await conn.query<ResultSetHeader>(
+            `INSERT IGNORE INTO transactions (id, user_id, type, title, amount, meta, created_at)
+             VALUES (?, ?, 'plan_income', ?, ?, ?, ?)`,
+            [
+              `tx-inc-${String(up.id)}-${newTotalCycles}`,
+              uid,
+              `${String(up.plan_name)} Daily Income (${cyclesEarned}x)`,
+              profit,
+              neverExpire ? 'Lifetime Plan Cycle' : '24-Hour Automated Payout',
+              toMysqlDatetime(new Date(nowMs)),
+            ]
+          );
+
+          if (txRes.affectedRows > 0 && profit > 0) {
+            await conn.query(
+              'UPDATE users SET balance = balance + ?, total_earned = total_earned + ? WHERE id = ?',
+              [profit, profit, uid]
+            );
+          }
+        } else if (!neverExpire && expiresAtMs && expiresAtMs <= nowMs) {
+          await conn.query("UPDATE user_plans SET status = 'completed' WHERE id = ?", [String(up.id)]);
+        }
+      }
+    });
+
+    lastIncomeJobAt = Date.now();
+  })();
+
+  inFlightIncomeJob = run.finally(() => {
+    if (inFlightIncomeJob === run) {
+      inFlightIncomeJob = null;
+    }
+  });
+
+  return inFlightIncomeJob;
+}
+
 export async function getScopedStateForUser(authUser: AppUserDto): Promise<AppDatabaseDto> {
   await ensureSchema();
+  try {
+    await processServerDueIncomesAndTargets(false);
+  } catch {
+    // Non-fatal: still return state if transient lock occurs
+  }
   const db = getDbPool();
 
   const [
@@ -429,45 +580,10 @@ export async function getScopedStateForUser(authUser: AppUserDto): Promise<AppDa
     ),
   ]);
 
-  const targetPhonesSet = new Set([
-    '03290196747',
-    '03192214854',
-    '03400537571',
-    '03103002937',
-    '03280021798',
-    '03131767335',
-    '03217147574',
-    '03107259308',
-    '03096273744',
-    '03467300262',
-  ]);
-
-  const allUsers = usersRows.map(mapUserRow).map((u) => {
-    const clean = u.phone.replace(/[\s\-()]/g, '').replace('+92', '0');
-    if (targetPhonesSet.has(clean)) {
-      return { ...u, isAccountBlocked: false, isChatBlocked: false };
-    }
-    return u;
-  });
+  const allUsers = usersRows.map(mapUserRow);
   const usersById = new Map<string, AppUserDto>(allUsers.map((u) => [u.id, u]));
   const settings = mapSettingsRow(settingsRows[0], authUser.role === 'admin');
-
-  const seenActivePlanPerUser = new Set<string>();
-  const seenUserPlanCombo = new Set<string>();
-  const sanitizedUserPlans = userPlansRows.map(mapUserPlanRow).filter((up) => {
-    if (up.status !== 'active') return true;
-    const user = usersById.get(up.userId);
-    const clean = user ? user.phone.replace(/[\s\-()]/g, '').replace('+92', '0') : '';
-    if (clean && targetPhonesSet.has(clean)) {
-      if (seenActivePlanPerUser.has(up.userId)) return false;
-      seenActivePlanPerUser.add(up.userId);
-      return true;
-    }
-    const combo = `${up.userId}_${up.planId}`;
-    if (seenUserPlanCombo.has(combo)) return false;
-    seenUserPlanCombo.add(combo);
-    return true;
-  });
+  const sanitizedUserPlans = userPlansRows.map(mapUserPlanRow);
 
   const uniqueDeposits = Array.from(
     new Map(depositsRows.map(mapDepositRow).map((d) => [d.id, d])).values()
@@ -558,13 +674,12 @@ async function upsertUserAndProfile(conn: PoolConnection, u: Record<string, unkn
   const isChatBlockedVal = u.role === 'admin' ? 0 : u.isChatBlocked ? 1 : 0;
 
   if (existingRow.length > 0) {
+    // Do NOT overwrite financial balances or earned totals from generic state syncs
     await conn.query(
       `UPDATE users SET
         name = ?, phone = ?, password_hash = ?, role = ?, is_team_leader = ?,
         is_account_blocked = ?, is_chat_blocked = ?,
-        referral_code = ?, referred_by_code = ?, joined_via_link = ?,
-        balance = ?, total_invested = ?, total_earned = ?, total_withdrawn = ?,
-        referral_commission_earned = ?, task_reward_earned = ?
+        referral_code = ?, referred_by_code = ?, joined_via_link = ?
        WHERE id = ?`,
       [
         String(u.name),
@@ -577,12 +692,6 @@ async function upsertUserAndProfile(conn: PoolConnection, u: Record<string, unkn
         String(u.referralCode),
         u.referredByCode ? String(u.referredByCode) : null,
         u.joinedViaLink ? 1 : 0,
-        Number(u.balance ?? 0),
-        Number(u.totalInvested ?? 0),
-        Number(u.totalEarned ?? 0),
-        Number(u.totalWithdrawn ?? 0),
-        Number(u.referralCommissionEarned ?? 0),
-        Number(u.taskRewardEarned ?? 0),
         id,
       ]
     );
@@ -1127,13 +1236,40 @@ export async function persistStateMutation(
       );
     }
 
-    // Insert only new pending deposits belonging to authUser
+    // Insert only new pending deposits belonging to authUser (validated against plan & method)
     for (const d of deposits) {
       if (String(d.userId) !== uid) continue;
+      const planId = String(d.planId || '').trim();
+      const methodId = String(d.methodId || '').trim();
+      if (!planId || !methodId || !d.screenshotUrl) continue;
+
+      const [[planRows], [methodRows], [depSettingsRows]] = await Promise.all([
+        conn.query<RowDataPacket[]>(
+          'SELECT id, name, price, is_active FROM investment_plans WHERE id = ? LIMIT 1',
+          [planId]
+        ),
+        conn.query<RowDataPacket[]>(
+          'SELECT id, name, is_available FROM payment_methods WHERE id = ? LIMIT 1',
+          [methodId]
+        ),
+        conn.query<RowDataPacket[]>(
+          'SELECT discount_enabled, discount_percent FROM platform_settings WHERE id = 1 LIMIT 1'
+        ),
+      ]);
+      const dbPlan = planRows[0];
+      const dbMethod = methodRows[0];
+      if (!dbPlan || !dbPlan.is_active || !dbMethod || !dbMethod.is_available) continue;
+
+      const basePrice = Number(dbPlan.price);
+      const discEnabled = Boolean(depSettingsRows[0]?.discount_enabled);
+      const discPct = discEnabled ? Math.min(90, Math.max(0, Number(depSettingsRows[0]?.discount_percent || 0))) : 0;
+      const expectedPrice =
+        discPct > 0 ? Math.max(1, Math.round(basePrice * (1 - discPct / 100))) : basePrice;
+
       const [[existingPending]] = [
         await conn.query<RowDataPacket[]>(
           "SELECT id FROM deposits WHERE user_id = ? AND plan_id = ? AND status = 'pending' LIMIT 1",
-          [uid, String(d.planId)]
+          [uid, planId]
         ),
       ];
       if (existingPending.length > 0) continue;
@@ -1148,11 +1284,11 @@ export async function persistStateMutation(
           uid,
           authUser.name,
           authUser.phone,
-          String(d.planId),
-          String(d.planName),
-          Math.max(0, Number(d.amount)),
-          String(d.methodId),
-          String(d.methodName),
+          planId,
+          String(dbPlan.name),
+          expectedPrice,
+          methodId,
+          String(dbMethod.name),
           String(d.screenshotUrl),
           String(d.transactionNote || ''),
           toMysqlDatetime(String(d.createdAt)),
@@ -1337,65 +1473,8 @@ export async function persistStateMutation(
       );
     }
 
-    // Server-verified due plan income cycles for authUser
-    const nowMs = Date.now();
-    const dayMs = 24 * 60 * 60 * 1000;
-    const [activePlanRows] = await conn.query<RowDataPacket[]>(
-      "SELECT * FROM user_plans WHERE user_id = ? AND status = 'active' FOR UPDATE",
-      [uid]
-    );
-    for (const up of activePlanRows) {
-      const neverExpire = Boolean(up.never_expire);
-      const expiresAtMs = up.expires_at ? new Date(toIsoString(up.expires_at)).getTime() : null;
-      if (!neverExpire && expiresAtMs && expiresAtMs <= nowMs) {
-        await conn.query("UPDATE user_plans SET status = 'completed' WHERE id = ?", [String(up.id)]);
-        continue;
-      }
-      let nextPayoutMs = new Date(toIsoString(up.next_payout_at)).getTime();
-      if (nextPayoutMs > nowMs) continue;
-
-      let cyclesEarned = 0;
-      let lastPayoutIso: string | null = null;
-      while (nextPayoutMs <= nowMs) {
-        if (!neverExpire && expiresAtMs && nextPayoutMs > expiresAtMs) break;
-        cyclesEarned += 1;
-        lastPayoutIso = new Date(nextPayoutMs).toISOString();
-        nextPayoutMs += dayMs;
-        if (cyclesEarned >= 30) break;
-      }
-      if (cyclesEarned > 0) {
-        const profit = Number(up.daily_profit) * cyclesEarned;
-        const expiredNow = !neverExpire && expiresAtMs && expiresAtMs <= nowMs;
-        await conn.query(
-          `UPDATE user_plans
-           SET total_cycles_paid = total_cycles_paid + ?, last_payout_at = ?, next_payout_at = ?, status = ?
-           WHERE id = ?`,
-          [
-            cyclesEarned,
-            toMysqlDatetime(lastPayoutIso),
-            toMysqlDatetime(new Date(nextPayoutMs)),
-            expiredNow ? 'completed' : 'active',
-            String(up.id),
-          ]
-        );
-        await conn.query(
-          'UPDATE users SET balance = balance + ?, total_earned = total_earned + ? WHERE id = ?',
-          [profit, profit, uid]
-        );
-        await conn.query(
-          `INSERT INTO transactions (id, user_id, type, title, amount, meta, created_at)
-           VALUES (?, ?, 'plan_income', ?, ?, ?, ?)`,
-          [
-            `tx-inc-${String(up.id)}-${Number(up.total_cycles_paid) + cyclesEarned}`,
-            uid,
-            `${String(up.plan_name)} Daily Income (${cyclesEarned}x)`,
-            profit,
-            neverExpire ? 'Lifetime Plan Cycle' : '24-Hour Automated Payout',
-            toMysqlDatetime(new Date(nowMs)),
-          ]
-        );
-      }
-    }
+    // Plan daily incomes and Team Leader 24h targets are processed atomically server-side
+    // via processServerDueIncomesAndTargets().
 
     // Chat messages authored by authUser (skip if user is chat-blocked)
     if (!authUser.isChatBlocked) {

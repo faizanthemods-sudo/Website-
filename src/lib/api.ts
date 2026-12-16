@@ -2,6 +2,7 @@ import type {
   AdminSpinSummaryResponse,
   AppDatabase,
   ChatMessage,
+  DepositRequest,
   InvestmentPlan,
   PaymentMethod,
   PlatformSettings,
@@ -11,6 +12,8 @@ import type {
   User,
   UserPlan,
   WhatsappTaskSubmission,
+  WithdrawalProof,
+  WithdrawalRequest,
 } from '../types';
 
 function resolveApiBaseUrl(): string {
@@ -1279,6 +1282,154 @@ export async function restoreDoublePlanUsersApi(): Promise<{
     return {
       ok: false,
       error: err instanceof Error ? err.message : 'Failed to restore double plan accounts.',
+    };
+  }
+}
+
+export async function createDepositApi(params: {
+  planId: string;
+  methodId: string;
+  amount: number;
+  screenshotUrl: string;
+  transactionNote?: string;
+}): Promise<{ ok: boolean; id?: string; deposit?: DepositRequest; error?: string }> {
+  markRemoteSyncMutation();
+  try {
+    const res = await apiFetch('/deposits', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    const json = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      id?: string;
+      deposit?: DepositRequest;
+      error?: string;
+    };
+    if (!res.ok) {
+      return { ok: false, error: json.error || 'Failed to submit deposit request.' };
+    }
+    markRemoteSyncMutation();
+    return { ok: true, id: json.id, deposit: json.deposit };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to submit deposit request.',
+    };
+  }
+}
+
+export async function saveBoundPayoutApi(params: {
+  methodName: string;
+  accountNumber: string;
+  holderName: string;
+}): Promise<{
+  ok: boolean;
+  boundMethodName?: string;
+  boundAccountNumber?: string;
+  boundHolderName?: string;
+  error?: string;
+}> {
+  markRemoteSyncMutation();
+  try {
+    const res = await apiFetch('/profile/payout', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    const json = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      boundMethodName?: string;
+      boundAccountNumber?: string;
+      boundHolderName?: string;
+      error?: string;
+    };
+    if (!res.ok) {
+      return { ok: false, error: json.error || 'Failed to save payout account.' };
+    }
+    markRemoteSyncMutation();
+    return {
+      ok: true,
+      boundMethodName: json.boundMethodName,
+      boundAccountNumber: json.boundAccountNumber,
+      boundHolderName: json.boundHolderName,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to save payout account.',
+    };
+  }
+}
+
+export async function createWithdrawalApi(params: {
+  amount: number;
+  taxPaymentScreenshotUrl?: string;
+  taxTransactionNote?: string;
+}): Promise<{
+  ok: boolean;
+  newBalance?: number;
+  withdrawal?: WithdrawalRequest;
+  transaction?: Transaction;
+  error?: string;
+}> {
+  markRemoteSyncMutation();
+  try {
+    const res = await apiFetch('/withdrawals', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    const json = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      newBalance?: number;
+      withdrawal?: WithdrawalRequest;
+      transaction?: Transaction;
+      error?: string;
+    };
+    if (!res.ok) {
+      return { ok: false, error: json.error || 'Failed to submit withdrawal request.' };
+    }
+    markRemoteSyncMutation();
+    return {
+      ok: true,
+      newBalance: json.newBalance,
+      withdrawal: json.withdrawal,
+      transaction: json.transaction,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to submit withdrawal request.',
+    };
+  }
+}
+
+export async function createProofApi(params: {
+  screenshotUrl: string;
+  comment: string;
+}): Promise<{ ok: boolean; proof?: WithdrawalProof; error?: string }> {
+  markRemoteSyncMutation();
+  try {
+    const res = await apiFetch('/proofs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    const json = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      proof?: WithdrawalProof;
+      error?: string;
+    };
+    if (!res.ok) {
+      return { ok: false, error: json.error || 'Failed to submit withdrawal proof.' };
+    }
+    markRemoteSyncMutation();
+    return { ok: true, proof: json.proof };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to submit withdrawal proof.',
     };
   }
 }

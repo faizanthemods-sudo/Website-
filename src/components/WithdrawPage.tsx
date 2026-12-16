@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { createWithdrawalApi, saveBoundPayoutApi } from '../lib/api';
 import { compressImageToDataUrl, sanitizeUrl, uploadImageToImgBB } from '../lib/imgbb';
 import { generateId } from '../lib/store';
 import type { AppDatabase, AppTab, ScreenPreferences, User } from '../types';
@@ -11,7 +12,7 @@ interface WithdrawPageProps {
   currentUser: User;
   isBalanceSyncing?: boolean;
   screenPrefs: ScreenPreferences;
-  onUpdateDb: (next: AppDatabase) => void;
+  onUpdateDb: (next: AppDatabase, options?: { skipRemote?: boolean }) => void;
   onNavigate: (tab: AppTab) => void;
   onModalOpenChange?: (isOpen: boolean) => void;
 }
@@ -28,6 +29,8 @@ export const WithdrawPage: React.FC<WithdrawPageProps> = ({
   onModalOpenChange,
 }) => {
   const [editingBind, setEditingBind] = useState(false);
+  const [bindingAccount, setBindingAccount] = useState(false);
+  const [submittingWithdrawal, setSubmittingWithdrawal] = useState(false);
   const [methodName, setMethodName] = useState(currentUser.boundMethodName || 'JazzCash');
   const [accountNumber, setAccountNumber] = useState(currentUser.boundAccountNumber || '');
   const [holderName, setHolderName] = useState(currentUser.boundHolderName || '');
@@ -119,8 +122,9 @@ export const WithdrawPage: React.FC<WithdrawPageProps> = ({
     openTaxPopupForAmount,
   ]);
 
-  const handleBindAccount = (e: React.FormEvent) => {
+  const handleBindAccount = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (bindingAccount) return;
     setError('');
     if (!methodName.trim() || accountNumber.trim().length < 6 || holderName.trim().length < 2) {
       const msg = 'Please enter valid payout method, account number, and account holder name.';
@@ -128,21 +132,39 @@ export const WithdrawPage: React.FC<WithdrawPageProps> = ({
       showToast({ type: 'error', title: 'Invalid Payout Details', message: msg });
       return;
     }
-    const nextUsers = db.users.map((u) =>
-      u.id === currentUser.id
-        ? {
-            ...u,
-            boundMethodName: methodName.trim(),
-            boundAccountNumber: accountNumber.trim(),
-            boundHolderName: holderName.trim(),
-          }
-        : u
-    );
-    onUpdateDb({ ...db, users: nextUsers });
-    setEditingBind(false);
-    const bindMsg = 'Withdrawal payout method bound successfully.';
-    setSuccess(bindMsg);
-    showToast({ type: 'success', title: 'Payout Account Bound', message: bindMsg });
+
+    setBindingAccount(true);
+    try {
+      const res = await saveBoundPayoutApi({
+        methodName: methodName.trim(),
+        accountNumber: accountNumber.trim(),
+        holderName: holderName.trim(),
+      });
+      if (!res.ok) {
+        const msg = res.error || 'Could not save payout account.';
+        setError(msg);
+        showToast({ type: 'error', title: 'Bind Failed', message: msg });
+        return;
+      }
+
+      const nextUsers = db.users.map((u) =>
+        u.id === currentUser.id
+          ? {
+              ...u,
+              boundMethodName: res.boundMethodName ?? methodName.trim(),
+              boundAccountNumber: res.boundAccountNumber ?? accountNumber.trim(),
+              boundHolderName: res.boundHolderName ?? holderName.trim(),
+            }
+          : u
+      );
+      onUpdateDb({ ...db, users: nextUsers }, { skipRemote: true });
+      setEditingBind(false);
+      const bindMsg = 'Withdrawal payout method bound successfully.';
+      setSuccess(bindMsg);
+      showToast({ type: 'success', title: 'Payout Account Bound', message: bindMsg });
+    } finally {
+      setBindingAccount(false);
+    }
   };
 
   const handleWithdrawInitiate = (e: React.FormEvent) => {
@@ -190,90 +212,110 @@ export const WithdrawPage: React.FC<WithdrawPageProps> = ({
     }
 
     // MODE A: Tax is deducted silently from user amount
-    executeWithdrawal({
+    void executeWithdrawal({
       reqAmount,
       taxMode: 'deduct_from_amount',
     });
   };
 
-  const executeWithdrawal = (params: {
+  const executeWithdrawal = async (params: {
     reqAmount: number;
     taxMode: 'deduct_from_amount' | 'pay_first';
     taxScreenshotUrl?: string;
     taxTxNote?: string;
   }) => {
+    if (submittingWithdrawal) return;
     const { reqAmount, taxMode, taxScreenshotUrl: proofUrl, taxTxNote: note } = params;
-    const taxAmount = Math.max(0, Math.round((reqAmount * taxPercent) / 100));
-    const netAmount = taxMode === 'pay_first' ? reqAmount : Math.max(0, reqAmount - taxAmount);
+    setSubmittingWithdrawal(true);
+    try {
+      const res = await createWithdrawalApi({
+        amount: reqAmount,
+        taxPaymentScreenshotUrl: proofUrl,
+        taxTransactionNote: note,
+      });
 
-    const nextUsers = db.users.map((u) =>
-      u.id === currentUser.id
-        ? {
-            ...u,
-            balance: u.balance - reqAmount,
-          }
-        : u
-    );
+      if (!res.ok) {
+        const msg = res.error || 'Could not submit withdrawal request.';
+        setError(msg);
+        showToast({ type: 'error', title: 'Withdrawal Failed', message: msg });
+        return;
+      }
 
-    const reqId = generateId();
-    const nextDb: AppDatabase = {
-      ...db,
-      users: nextUsers,
-      withdrawals: [
-        {
-          id: reqId,
-          userId: currentUser.id,
-          userName: currentUser.name,
-          userPhone: currentUser.phone,
-          methodName: currentUser.boundMethodName!,
-          accountNumber: currentUser.boundAccountNumber!,
-          holderName: currentUser.boundHolderName!,
-          grossAmount: reqAmount,
-          taxPercent,
-          taxAmount,
-          netAmount,
-          taxMode,
-          taxPaymentScreenshotUrl: proofUrl,
-          taxTransactionNote: note,
-          status: 'pending',
-          createdAt: new Date().toISOString(),
-        },
-        ...db.withdrawals,
-      ],
-      transactions: [
-        {
-          id: generateId(),
-          userId: currentUser.id,
-          type: 'withdrawal',
-          title: `Withdrawal via ${currentUser.boundMethodName}`,
-          amount: reqAmount,
-          taxAmount,
-          netAmount,
-          meta: `Pending · ${currentUser.boundAccountNumber}${
-            taxMode === 'pay_first' ? ' · Advance Tax Submitted' : ''
-          }`,
-          createdAt: new Date().toISOString(),
-        },
-        ...db.transactions,
-      ],
-    };
+      const taxAmount = Math.max(0, Math.round((reqAmount * taxPercent) / 100));
+      const netAmount = taxMode === 'pay_first' ? reqAmount : Math.max(0, reqAmount - taxAmount);
+      const nextBalance =
+        typeof res.newBalance === 'number'
+          ? res.newBalance
+          : Math.max(0, currentUser.balance - reqAmount);
 
-    onUpdateDb(nextDb);
-    setAmount('');
-    setPendingWithdrawAmount(0);
-    setShowTaxModal(false);
+      const nextUsers = db.users.map((u) =>
+        u.id === currentUser.id
+          ? {
+              ...u,
+              balance: nextBalance,
+            }
+          : u
+      );
 
-    const okMsg =
-      taxMode === 'pay_first'
-        ? `Withdrawal of Rs. ${reqAmount.toLocaleString()} & Advance Tax proof submitted! Track status in More -> Withdrawal History.`
-        : `Withdrawal request of Rs. ${reqAmount.toLocaleString()} submitted! Track status in More -> Withdrawal History.`;
+      const reqId = res.withdrawal?.id || generateId();
+      const createdWd = res.withdrawal ?? {
+        id: reqId,
+        userId: currentUser.id,
+        userName: currentUser.name,
+        userPhone: currentUser.phone,
+        methodName: currentUser.boundMethodName!,
+        accountNumber: currentUser.boundAccountNumber!,
+        holderName: currentUser.boundHolderName!,
+        grossAmount: reqAmount,
+        taxPercent,
+        taxAmount,
+        netAmount,
+        taxMode,
+        taxPaymentScreenshotUrl: proofUrl,
+        taxTransactionNote: note,
+        status: 'pending' as const,
+        createdAt: new Date().toISOString(),
+      };
+      const createdTx = res.transaction ?? {
+        id: `tx-wd-${reqId}`,
+        userId: currentUser.id,
+        type: 'withdrawal' as const,
+        title: `Withdrawal via ${currentUser.boundMethodName}`,
+        amount: reqAmount,
+        taxAmount,
+        netAmount,
+        meta: `Pending · ${currentUser.boundAccountNumber}${
+          taxMode === 'pay_first' ? ' · Advance Tax Submitted' : ''
+        }`,
+        createdAt: new Date().toISOString(),
+      };
 
-    setSuccess(okMsg);
-    showToast({
-      type: 'success',
-      title: 'Withdrawal Requested',
-      message: okMsg,
-    });
+      const nextDb: AppDatabase = {
+        ...db,
+        users: nextUsers,
+        withdrawals: [createdWd, ...db.withdrawals],
+        transactions: [createdTx, ...db.transactions],
+      };
+
+      onUpdateDb(nextDb, { skipRemote: true });
+      setAmount('');
+      setPendingWithdrawAmount(0);
+      setShowTaxModal(false);
+
+      const okMsg =
+        taxMode === 'pay_first'
+          ? `Withdrawal of Rs. ${reqAmount.toLocaleString()} & Advance Tax proof submitted! Track status in More -> Withdrawal History.`
+          : `Withdrawal request of Rs. ${reqAmount.toLocaleString()} submitted! Track status in More -> Withdrawal History.`;
+
+      setSuccess(okMsg);
+      showToast({
+        type: 'success',
+        title: 'Withdrawal Requested',
+        message: okMsg,
+      });
+    } finally {
+      setSubmittingWithdrawal(false);
+    }
   };
 
   const handleTaxFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -315,6 +357,7 @@ export const WithdrawPage: React.FC<WithdrawPageProps> = ({
   };
 
   const handleConfirmTaxAndSubmit = () => {
+    if (submittingWithdrawal) return;
     if (!taxScreenshotUrl) {
       showToast({
         type: 'error',
@@ -324,7 +367,7 @@ export const WithdrawPage: React.FC<WithdrawPageProps> = ({
       return;
     }
 
-    executeWithdrawal({
+    void executeWithdrawal({
       reqAmount: activeModalAmount,
       taxMode: 'pay_first',
       taxScreenshotUrl,
@@ -515,9 +558,10 @@ export const WithdrawPage: React.FC<WithdrawPageProps> = ({
                 )}
                 <button
                   type="submit"
-                  className="px-4 h-9 rounded-xl royal-btn-gold text-xs font-bold cursor-pointer"
+                  disabled={bindingAccount}
+                  className="px-4 h-9 rounded-xl royal-btn-gold text-xs font-bold cursor-pointer disabled:opacity-50"
                 >
-                  Save Account
+                  {bindingAccount ? 'Saving...' : 'Save Account'}
                 </button>
               </div>
             </form>
@@ -669,11 +713,16 @@ export const WithdrawPage: React.FC<WithdrawPageProps> = ({
 
           <button
             type="submit"
+            disabled={submittingWithdrawal}
             className="w-full h-12 rounded-xl royal-btn-gold font-bold text-sm cursor-pointer flex items-center justify-center gap-2 disabled:opacity-60"
           >
             <RoyalSvg kind="withdraw" className="w-4 h-4" />
             <span>
-              {isPayFirstTaxMode ? 'Pay Fee & Withdraw (Popup)' : 'Submit Withdrawal Request'}
+              {submittingWithdrawal
+                ? 'Submitting...'
+                : isPayFirstTaxMode
+                ? 'Pay Fee & Withdraw (Popup)'
+                : 'Submit Withdrawal Request'}
             </span>
           </button>
         </form>
@@ -899,12 +948,18 @@ export const WithdrawPage: React.FC<WithdrawPageProps> = ({
                 </button>
                 <button
                   type="button"
-                  disabled={!taxScreenshotUrl || uploadingTaxProof}
+                  disabled={!taxScreenshotUrl || uploadingTaxProof || submittingWithdrawal}
                   onClick={handleConfirmTaxAndSubmit}
                   className="flex-[2] h-11 rounded-xl royal-btn-gold text-xs font-bold cursor-pointer disabled:opacity-50 flex items-center justify-center gap-1.5"
                 >
                   <RoyalSvg kind="check" className="w-4 h-4" />
-                  <span>{uploadingTaxProof ? 'Attaching...' : 'Submit Tax & Withdrawal'}</span>
+                  <span>
+                    {uploadingTaxProof
+                      ? 'Attaching...'
+                      : submittingWithdrawal
+                      ? 'Submitting...'
+                      : 'Submit Tax & Withdrawal'}
+                  </span>
                 </button>
               </div>
             </div>

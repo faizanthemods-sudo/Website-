@@ -16,6 +16,8 @@ import {
   createDeposit,
   createPlan,
   createPromo,
+  createProof,
+  createWithdrawal,
   deleteAdminUserPlan,
   deletePaymentMethod,
   deletePlan,
@@ -45,6 +47,7 @@ import {
   reviewProof,
   reviewWhatsappTask,
   reviewWithdrawal,
+  saveBoundPayoutAccount,
   sendChatMessage,
   submitWhatsappTask,
   togglePromo,
@@ -111,12 +114,15 @@ router.get('/deposits', requireAuth, listDeposits);
 router.post('/deposits', requireAuth, createDeposit);
 router.patch('/deposits/:id/review', requireAuth, requireAdmin, reviewDeposit);
 
-// Withdrawals
+// Payout Profile & Withdrawals
+router.put('/profile/payout', requireAuth, saveBoundPayoutAccount);
 router.get('/withdrawals', requireAuth, listWithdrawals);
+router.post('/withdrawals', requireAuth, createWithdrawal);
 router.patch('/withdrawals/:id/review', requireAuth, requireAdmin, reviewWithdrawal);
 
 // Withdrawal Proofs & WhatsApp Tasks
 router.get('/proofs', requireAuth, listProofs);
+router.post('/proofs', requireAuth, createProof);
 router.patch('/proofs/:id/review', requireAuth, requireAdmin, reviewProof);
 router.delete('/proofs/:id', requireAuth, requireAdmin, deleteProof);
 router.post('/whatsapp-tasks', requireAuth, submitWhatsappTask);

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { redeemPromoCodeApi } from '../lib/api';
+import { sanitizeUrl } from '../lib/imgbb';
 import { generateId, hydrateDatabaseFromServer } from '../lib/store';
 import type { AppDatabase, AppTab, ScreenPreferences, User } from '../types';
 import {
@@ -1002,15 +1003,32 @@ export const MorePage: React.FC<MorePageProps> = ({
                 </div>
               </div>
 
-              <a
-                href={db.settings.whatsappChannelUrl || '#'}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="px-3.5 py-2 rounded-xl bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-400/50 text-emerald-200 text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0"
-              >
-                <RoyalSvg kind="whatsapp" className="w-4 h-4 shrink-0" />
-                <span>Get Codes on WhatsApp</span>
-              </a>
+              {sanitizeUrl(db.settings.whatsappChannelUrl) ? (
+                <a
+                  href={sanitizeUrl(db.settings.whatsappChannelUrl)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3.5 py-2 rounded-xl bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-400/50 text-emerald-200 text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0"
+                >
+                  <RoyalSvg kind="whatsapp" className="w-4 h-4 shrink-0" />
+                  <span>Get Codes on WhatsApp</span>
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() =>
+                    showToast({
+                      type: 'info',
+                      title: 'Channel Link Pending',
+                      message: 'Official WhatsApp channel link has not been configured yet.',
+                    })
+                  }
+                  className="px-3.5 py-2 rounded-xl bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-400/50 text-emerald-200 text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
+                >
+                  <RoyalSvg kind="whatsapp" className="w-4 h-4 shrink-0" />
+                  <span>Get Codes on WhatsApp</span>
+                </button>
+              )}
             </div>
 
             <form onSubmit={handleRedeemPromo} className="space-y-3">
@@ -1318,15 +1336,32 @@ export const MorePage: React.FC<MorePageProps> = ({
             </p>
           </div>
         </div>
-        <a
-          href={db.settings.whatsappChannelUrl || '#'}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold inline-flex items-center gap-1.5 shrink-0"
-        >
-          <RoyalSvg kind="whatsapp" className="w-3.5 h-3.5" />
-          <span>WhatsApp Channel</span>
-        </a>
+        {sanitizeUrl(db.settings.whatsappChannelUrl) ? (
+          <a
+            href={sanitizeUrl(db.settings.whatsappChannelUrl)}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold inline-flex items-center gap-1.5 shrink-0"
+          >
+            <RoyalSvg kind="whatsapp" className="w-3.5 h-3.5" />
+            <span>WhatsApp Channel</span>
+          </a>
+        ) : (
+          <button
+            type="button"
+            onClick={() =>
+              showToast({
+                type: 'info',
+                title: 'Channel Link Pending',
+                message: 'Official WhatsApp channel link has not been configured yet.',
+              })
+            }
+            className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+          >
+            <RoyalSvg kind="whatsapp" className="w-3.5 h-3.5" />
+            <span>WhatsApp Channel</span>
+          </button>
+        )}
       </section>
 
       {/* Sign Out Modal via Portal */}

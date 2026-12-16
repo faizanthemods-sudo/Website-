@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { createDepositApi } from '../lib/api';
 import { uploadImageToImgBB } from '../lib/imgbb';
 import { generateId } from '../lib/store';
 import type { AppDatabase, InvestmentPlan, PaymentMethod, ScreenPreferences, User } from '../types';
@@ -17,7 +18,7 @@ interface PlansAndDepositProps {
   db: AppDatabase;
   currentUser: User;
   screenPrefs: ScreenPreferences;
-  onUpdateDb: (next: AppDatabase) => void;
+  onUpdateDb: (next: AppDatabase, options?: { skipRemote?: boolean }) => void;
   onBackHome: () => void;
   onModalOpenChange?: (open: boolean) => void;
   onOpenPlanList: () => void;
@@ -37,6 +38,7 @@ export const PlansAndDeposit: React.FC<PlansAndDepositProps> = ({
   const [selectedMethod, setSelectedMethod] = useState<PaymentMethod | null>(null);
   const [screenshotUrl, setScreenshotUrl] = useState('');
   const [uploading, setUploading] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
@@ -122,9 +124,9 @@ export const PlansAndDeposit: React.FC<PlansAndDepositProps> = ({
     }
   };
 
-  const handleSubmitDeposit = (e: React.FormEvent) => {
+  const handleSubmitDeposit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedPlan || !selectedMethod) return;
+    if (!selectedPlan || !selectedMethod || submitting) return;
     if (!screenshotUrl) {
       const msg = 'Please upload your payment receipt screenshot first.';
       setError(msg);
@@ -132,33 +134,51 @@ export const PlansAndDeposit: React.FC<PlansAndDepositProps> = ({
       return;
     }
 
-    const nextDb: AppDatabase = {
-      ...db,
-      deposits: [
-        {
-          id: generateId(),
-          userId: currentUser.id,
-          userName: currentUser.name,
-          userPhone: currentUser.phone,
-          planId: selectedPlan.id,
-          planName: selectedPlan.name,
-          amount: selectedPlan.price,
-          methodId: selectedMethod.id,
-          methodName: selectedMethod.name,
-          screenshotUrl,
-          transactionNote: '',
-          status: 'pending',
-          createdAt: new Date().toISOString(),
-        },
-        ...db.deposits,
-      ],
-    };
+    setError('');
+    setSubmitting(true);
+    try {
+      const res = await createDepositApi({
+        planId: selectedPlan.id,
+        methodId: selectedMethod.id,
+        amount: selectedPlan.price,
+        screenshotUrl,
+      });
+      if (!res.ok) {
+        const msg = res.error || 'Could not submit deposit request.';
+        setError(msg);
+        showToast({ type: 'error', title: 'Deposit Failed', message: msg });
+        return;
+      }
 
-    onUpdateDb(nextDb);
-    const okMsg = `Deposit request for ${selectedPlan.name} (Rs. ${selectedPlan.price.toLocaleString()}) submitted! Plan activates automatically upon Admin approval.`;
-    setSuccessMsg(okMsg);
-    showToast({ type: 'success', title: 'Deposit Submitted', message: okMsg });
-    setSelectedPlan(null);
+      const createdDeposit = res.deposit ?? {
+        id: res.id || generateId(),
+        userId: currentUser.id,
+        userName: currentUser.name,
+        userPhone: currentUser.phone,
+        planId: selectedPlan.id,
+        planName: selectedPlan.name,
+        amount: selectedPlan.price,
+        methodId: selectedMethod.id,
+        methodName: selectedMethod.name,
+        screenshotUrl,
+        transactionNote: '',
+        status: 'pending' as const,
+        createdAt: new Date().toISOString(),
+      };
+
+      const nextDb: AppDatabase = {
+        ...db,
+        deposits: [createdDeposit, ...db.deposits],
+      };
+
+      onUpdateDb(nextDb, { skipRemote: true });
+      const okMsg = `Deposit request for ${selectedPlan.name} (Rs. ${createdDeposit.amount.toLocaleString()}) submitted! Plan activates automatically upon Admin approval.`;
+      setSuccessMsg(okMsg);
+      showToast({ type: 'success', title: 'Deposit Submitted', message: okMsg });
+      setSelectedPlan(null);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const getPlanIcon = (index: number) => {
@@ -452,10 +472,10 @@ export const PlansAndDeposit: React.FC<PlansAndDepositProps> = ({
                         </button>
                         <button
                           type="submit"
-                          disabled={uploading || !screenshotUrl}
+                          disabled={uploading || submitting || !screenshotUrl}
                           className="royal-sheen-btn flex-1 h-12 rounded-xl royal-btn-gold font-bold text-sm disabled:opacity-45 cursor-pointer"
                         >
-                          Submit Deposit Request
+                          {submitting ? 'Submitting...' : 'Submit Deposit Request'}
                         </button>
                       </div>
                     </form>

@@ -456,27 +456,66 @@ export async function createDeposit(req: AuthenticatedRequest, res: Response): P
   const planId = String(b.planId || '').trim();
   const methodId = String(b.methodId || '').trim();
   const screenshotUrl = String(b.screenshotUrl || '').trim();
-  const amount = Number(b.amount);
-  if (!planId || !methodId || !screenshotUrl || !Number.isFinite(amount) || amount <= 0) {
-    res.status(400).json({ error: 'planId, methodId, amount, and screenshotUrl are required.' });
+  const clientAmount = Number(b.amount);
+  if (!planId || !methodId || !screenshotUrl) {
+    res.status(400).json({ error: 'planId, methodId, and screenshotUrl are required.' });
     return;
   }
 
   try {
     await ensureSchema();
+    const pool = getDbPool();
+
+    const [[planRows], [methodRows], [settingsRows]] = await Promise.all([
+      pool.query<RowDataPacket[]>('SELECT * FROM investment_plans WHERE id = ? LIMIT 1', [planId]),
+      pool.query<RowDataPacket[]>('SELECT * FROM payment_methods WHERE id = ? LIMIT 1', [methodId]),
+      pool.query<RowDataPacket[]>('SELECT discount_enabled, discount_percent FROM platform_settings WHERE id = 1 LIMIT 1'),
+    ]);
+
+    const dbPlan = planRows[0];
+    if (!dbPlan || !dbPlan.is_active) {
+      res.status(400).json({ error: 'Selected investment plan is unavailable.' });
+      return;
+    }
+
+    const dbMethod = methodRows[0];
+    if (!dbMethod || !dbMethod.is_available) {
+      res.status(400).json({ error: 'Selected payment method is currently unavailable.' });
+      return;
+    }
+
+    const basePrice = Number(dbPlan.price);
+    const discEnabled = Boolean(settingsRows[0]?.discount_enabled);
+    const discPct = discEnabled ? Math.min(90, Math.max(0, Number(settingsRows[0]?.discount_percent || 0))) : 0;
+    const expectedPrice =
+      discPct > 0 ? Math.max(1, Math.round(basePrice * (1 - discPct / 100))) : basePrice;
+
+    if (Number.isFinite(clientAmount) && Math.abs(clientAmount - expectedPrice) > 1) {
+      res.status(400).json({ error: `Invalid deposit amount. Expected Rs. ${expectedPrice.toLocaleString()}.` });
+      return;
+    }
 
     // Prevent duplicate deposit submission: if user already has a pending deposit for this plan
-    const [existingPending] = await getDbPool().query<RowDataPacket[]>(
+    const [existingPending] = await pool.query<RowDataPacket[]>(
       "SELECT id FROM deposits WHERE user_id = ? AND plan_id = ? AND status = 'pending' LIMIT 1",
       [req.authUser.id, planId]
     );
     if (existingPending.length > 0) {
-      res.status(200).json({ ok: true, id: existingPending[0].id, alreadyPending: true });
+      res.status(400).json({
+        error: 'You already have a pending deposit request for this plan. Please wait for Admin approval.',
+        alreadyPending: true,
+        id: existingPending[0].id,
+      });
       return;
     }
 
     const id = generateUuid();
-    await getDbPool().query(
+    const nowDate = new Date();
+    const planName = String(dbPlan.name);
+    const methodName = String(dbMethod.name);
+    const txNote = String(b.transactionNote || '');
+
+    await pool.query(
       `INSERT INTO deposits (
         id, user_id, user_name, user_phone, plan_id, plan_name, amount, method_id, method_name,
         screenshot_url, transaction_note, status, created_at
@@ -487,16 +526,35 @@ export async function createDeposit(req: AuthenticatedRequest, res: Response): P
         req.authUser.name,
         req.authUser.phone,
         planId,
-        String(b.planName || 'Investment Plan'),
-        amount,
+        planName,
+        expectedPrice,
         methodId,
-        String(b.methodName || 'PKR Wallet'),
+        methodName,
         screenshotUrl,
-        String(b.transactionNote || ''),
-        toMysqlDatetime(new Date()),
+        txNote,
+        toMysqlDatetime(nowDate),
       ]
     );
-    res.status(201).json({ ok: true, id });
+
+    res.status(201).json({
+      ok: true,
+      id,
+      deposit: {
+        id,
+        userId: req.authUser.id,
+        userName: req.authUser.name,
+        userPhone: req.authUser.phone,
+        planId,
+        planName,
+        amount: expectedPrice,
+        methodId,
+        methodName,
+        screenshotUrl,
+        transactionNote: txNote,
+        status: 'pending',
+        createdAt: nowDate.toISOString(),
+      },
+    });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to submit deposit.' });
   }
@@ -726,6 +784,217 @@ export async function listWithdrawals(req: AuthenticatedRequest, res: Response):
   }
 }
 
+export async function saveBoundPayoutAccount(req: AuthenticatedRequest, res: Response): Promise<void> {
+  if (!req.authUser) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+  const methodName = String(req.body?.methodName || '').trim();
+  const accountNumber = String(req.body?.accountNumber || '').trim();
+  const holderName = String(req.body?.holderName || '').trim();
+
+  if (!methodName || accountNumber.length < 6 || holderName.length < 2) {
+    res.status(400).json({ error: 'Please enter valid payout method, account number, and holder name.' });
+    return;
+  }
+
+  try {
+    await ensureSchema();
+    await getDbPool().query(
+      `INSERT INTO profiles (user_id, bound_method_name, bound_account_number, bound_holder_name)
+       VALUES (?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         bound_method_name = VALUES(bound_method_name),
+         bound_account_number = VALUES(bound_account_number),
+         bound_holder_name = VALUES(bound_holder_name)`,
+      [req.authUser.id, methodName.slice(0, 100), accountNumber.slice(0, 100), holderName.slice(0, 160)]
+    );
+    res.json({
+      ok: true,
+      boundMethodName: methodName.slice(0, 100),
+      boundAccountNumber: accountNumber.slice(0, 100),
+      boundHolderName: holderName.slice(0, 160),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to save payout account.' });
+  }
+}
+
+export async function createWithdrawal(req: AuthenticatedRequest, res: Response): Promise<void> {
+  if (!req.authUser) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+  const gross = Math.floor(Number(req.body?.amount));
+  const taxScreenshotUrl = req.body?.taxPaymentScreenshotUrl
+    ? String(req.body.taxPaymentScreenshotUrl).trim()
+    : '';
+  const taxTxNote = req.body?.taxTransactionNote ? String(req.body.taxTransactionNote).trim() : '';
+
+  if (!Number.isFinite(gross) || gross <= 0) {
+    res.status(400).json({ error: 'Enter a valid withdrawal amount.' });
+    return;
+  }
+
+  const uid = req.authUser.id;
+  try {
+    await ensureSchema();
+    const result = await withTransaction(async (conn) => {
+      const [userRows] = await conn.query<RowDataPacket[]>(
+        `SELECT u.id, u.name, u.phone, u.balance,
+                p.bound_method_name, p.bound_account_number, p.bound_holder_name
+         FROM users u
+         LEFT JOIN profiles p ON p.user_id = u.id
+         WHERE u.id = ?
+         FOR UPDATE`,
+        [uid]
+      );
+      if (!userRows.length) {
+        const err = new Error('User account not found.');
+        (err as Error & { statusCode?: number }).statusCode = 404;
+        throw err;
+      }
+
+      const usr = userRows[0];
+      const serverBalance = Number(usr.balance ?? 0);
+      const boundMethod = String(usr.bound_method_name || '').trim();
+      const boundNumber = String(usr.bound_account_number || '').trim();
+      const boundHolder = String(usr.bound_holder_name || '').trim();
+
+      if (!boundMethod || !boundNumber || !boundHolder) {
+        const err = new Error('Please bind your payout account first.');
+        (err as Error & { statusCode?: number }).statusCode = 400;
+        throw err;
+      }
+
+      const [activePlanRows] = await conn.query<RowDataPacket[]>(
+        "SELECT id FROM user_plans WHERE user_id = ? AND status = 'active' LIMIT 1",
+        [uid]
+      );
+      if (!activePlanRows.length) {
+        const err = new Error('An active investment plan is mandatory before requesting a withdrawal.');
+        (err as Error & { statusCode?: number }).statusCode = 400;
+        throw err;
+      }
+
+      const [pendingWdRows] = await conn.query<RowDataPacket[]>(
+        "SELECT id FROM withdrawals WHERE user_id = ? AND status = 'pending' LIMIT 1 FOR UPDATE",
+        [uid]
+      );
+      if (pendingWdRows.length > 0) {
+        const err = new Error('You already have a pending withdrawal request. Please wait for review.');
+        (err as Error & { statusCode?: number }).statusCode = 400;
+        throw err;
+      }
+
+      const [settingsRows] = await conn.query<RowDataPacket[]>(
+        'SELECT min_withdrawal, withdrawal_tax_percent, withdrawal_tax_mode FROM platform_settings WHERE id = 1 LIMIT 1'
+      );
+      const minW = Number(settingsRows[0]?.min_withdrawal ?? 200);
+      const taxPct = Number(settingsRows[0]?.withdrawal_tax_percent ?? 5);
+      const taxMode =
+        settingsRows[0]?.withdrawal_tax_mode === 'pay_first' ? 'pay_first' : 'deduct_from_amount';
+
+      if (gross < minW) {
+        const err = new Error(`Minimum withdrawal amount is Rs. ${minW.toLocaleString()}.`);
+        (err as Error & { statusCode?: number }).statusCode = 400;
+        throw err;
+      }
+      if (gross > serverBalance) {
+        const err = new Error('Insufficient wallet balance.');
+        (err as Error & { statusCode?: number }).statusCode = 400;
+        throw err;
+      }
+      if (taxMode === 'pay_first' && !taxScreenshotUrl) {
+        const err = new Error('Advance tax payment screenshot is required before submitting withdrawal.');
+        (err as Error & { statusCode?: number }).statusCode = 400;
+        throw err;
+      }
+
+      const taxAmt = Math.max(0, Math.round((gross * taxPct) / 100));
+      const netAmt = taxMode === 'pay_first' ? gross : Math.max(0, gross - taxAmt);
+      const wdId = generateUuid();
+      const txId = `tx-wd-${wdId}`;
+      const nowDate = new Date();
+      const nowDt = toMysqlDatetime(nowDate);
+      const meta = `Pending · ${boundNumber}${taxMode === 'pay_first' ? ' · Advance Tax Submitted' : ''}`;
+
+      await conn.query('UPDATE users SET balance = balance - ? WHERE id = ?', [gross, uid]);
+      await conn.query(
+        `INSERT INTO withdrawals (
+          id, user_id, user_name, user_phone, method_name, account_number, holder_name,
+          gross_amount, tax_percent, tax_amount, net_amount, tax_mode,
+          tax_payment_screenshot_url, tax_transaction_note, status, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
+        [
+          wdId,
+          uid,
+          String(usr.name),
+          String(usr.phone),
+          boundMethod,
+          boundNumber,
+          boundHolder,
+          gross,
+          taxPct,
+          taxAmt,
+          netAmt,
+          taxMode,
+          taxScreenshotUrl || null,
+          taxTxNote || null,
+          nowDt,
+        ]
+      );
+
+      await conn.query(
+        `INSERT INTO transactions (id, user_id, type, title, amount, tax_amount, net_amount, meta, created_at)
+         VALUES (?, ?, 'withdrawal', ?, ?, ?, ?, ?, ?)`,
+        [txId, uid, `Withdrawal via ${boundMethod}`, gross, taxAmt, netAmt, meta, nowDt]
+      );
+
+      return {
+        ok: true,
+        newBalance: serverBalance - gross,
+        withdrawal: {
+          id: wdId,
+          userId: uid,
+          userName: String(usr.name),
+          userPhone: String(usr.phone),
+          methodName: boundMethod,
+          accountNumber: boundNumber,
+          holderName: boundHolder,
+          grossAmount: gross,
+          taxPercent: taxPct,
+          taxAmount: taxAmt,
+          netAmount: netAmt,
+          taxMode,
+          taxPaymentScreenshotUrl: taxScreenshotUrl || undefined,
+          taxTransactionNote: taxTxNote || undefined,
+          status: 'pending' as const,
+          createdAt: nowDate.toISOString(),
+        },
+        transaction: {
+          id: txId,
+          userId: uid,
+          type: 'withdrawal' as const,
+          title: `Withdrawal via ${boundMethod}`,
+          amount: gross,
+          taxAmount: taxAmt,
+          netAmount: netAmt,
+          meta,
+          createdAt: nowDate.toISOString(),
+        },
+      };
+    });
+
+    res.status(201).json(result);
+  } catch (err) {
+    const code = (err as Error & { statusCode?: number }).statusCode || 500;
+    res.status(code).json({
+      error: err instanceof Error ? err.message : 'Failed to submit withdrawal request.',
+    });
+  }
+}
+
 export async function reviewWithdrawal(req: AuthenticatedRequest, res: Response): Promise<void> {
   const id = String(req.params.id || '').trim();
   const decision = req.body?.status === 'approved' ? 'approved' : req.body?.status === 'rejected' ? 'rejected' : null;
@@ -786,6 +1055,64 @@ export async function listProofs(req: AuthenticatedRequest, res: Response): Prom
     res.json({ proofs: rows });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to fetch proofs.' });
+  }
+}
+
+export async function createProof(req: AuthenticatedRequest, res: Response): Promise<void> {
+  if (!req.authUser) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+  const screenshotUrl = String(req.body?.screenshotUrl || '').trim();
+  const comment = String(req.body?.comment || '').trim();
+
+  if (!screenshotUrl) {
+    res.status(400).json({ error: 'Withdrawal screenshot is required.' });
+    return;
+  }
+  if (comment.length < 3) {
+    res.status(400).json({ error: 'Please write a short payout comment (at least 3 characters).' });
+    return;
+  }
+
+  try {
+    await ensureSchema();
+    const pool = getDbPool();
+    const [approvedWd] = await pool.query<RowDataPacket[]>(
+      "SELECT id FROM withdrawals WHERE user_id = ? AND status = 'approved' LIMIT 1",
+      [req.authUser.id]
+    );
+    if (!approvedWd.length) {
+      res.status(400).json({
+        error: 'You can upload a withdrawal proof after at least one withdrawal has been approved.',
+      });
+      return;
+    }
+
+    const id = generateUuid();
+    const nowDate = new Date();
+    await pool.query(
+      `INSERT INTO withdrawal_proofs (
+        id, user_id, user_name, screenshot_url, comment, reward_amount, status, created_at
+      ) VALUES (?, ?, ?, ?, ?, 0, 'pending', ?)`,
+      [id, req.authUser.id, req.authUser.name, screenshotUrl, comment, toMysqlDatetime(nowDate)]
+    );
+
+    res.status(201).json({
+      ok: true,
+      proof: {
+        id,
+        userId: req.authUser.id,
+        userName: req.authUser.name,
+        screenshotUrl,
+        comment,
+        rewardAmount: 0,
+        status: 'pending' as const,
+        createdAt: nowDate.toISOString(),
+      },
+    });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to submit withdrawal proof.' });
   }
 }
 

@@ -1,4 +1,6 @@
 import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
 import type { NextFunction, Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
 import type { RowDataPacket } from 'mysql2/promise';
@@ -6,11 +8,30 @@ import { ensureSchema, getDbPool } from '../config/db';
 import { mapUserRow, type AppUserDto } from '../models/malikaModel';
 
 export const AUTH_COOKIE_NAME = 'malika_token';
-const EPHEMERAL_JWT_FALLBACK = crypto.randomBytes(32).toString('hex');
+
+function resolveFallbackJwtSecret(): string {
+  const secretPath = path.resolve(process.cwd(), '.malika_jwt_secret');
+  try {
+    if (fs.existsSync(secretPath)) {
+      const stored = fs.readFileSync(secretPath, 'utf8').trim();
+      if (stored.length >= 32) return stored;
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(secretPath, generated, { mode: 0o600 });
+    return generated;
+  } catch {
+    return crypto
+      .createHmac('sha256', 'malika-project-local-fallback')
+      .update(`${process.env.DB_HOST || 'localhost'}:${process.env.DB_NAME || 'malika'}:${process.env.DB_USER || 'root'}`)
+      .digest('hex');
+  }
+}
+
+const LOCAL_JWT_FALLBACK = resolveFallbackJwtSecret();
 
 function getJwtSecret(): string {
   const configured = process.env.JWT_SECRET?.trim();
-  return configured && configured.length >= 8 ? configured : EPHEMERAL_JWT_FALLBACK;
+  return configured && configured.length >= 8 ? configured : LOCAL_JWT_FALLBACK;
 }
 
 export interface JwtPayload {
