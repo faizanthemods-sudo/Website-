@@ -13,6 +13,7 @@ import {
   PakistanBadge,
   RoyalSvg,
 } from './RoyalIcons';
+import { ShareEarnPosterModal } from './ShareEarnPosterModal';
 import { showToast } from './ToastPortal';
 
 interface DashboardHomeProps {
@@ -373,6 +374,7 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
   const [taskErr, setTaskErr] = useState('');
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [showNoticeModal, setShowNoticeModal] = useState(false);
+  const [showSharePosterModal, setShowSharePosterModal] = useState(false);
   const [remainingSpins, setRemainingSpins] = useState<number | null>(null);
 
   const prevDiscountEnabledRef = useRef<boolean>(Boolean(db.settings.discountEnabled));
@@ -647,6 +649,12 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
         db={db}
         onClose={handleCloseNoticeModal}
         onGoToPlans={() => onNavigate('plans')}
+      />
+      <ShareEarnPosterModal
+        isOpen={showSharePosterModal}
+        db={db}
+        currentUser={currentUser}
+        onClose={() => setShowSharePosterModal(false)}
       />
 
       {/* Festive Discount Hero Highlight Banner when Plan Discount Offer is ON */}
@@ -1006,6 +1014,43 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
         </span>
       </button>
 
+      {/* 3c. Share & Earn 1-Click WhatsApp Status / Group Poster Card */}
+      <section
+        className={`rounded-2xl border p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-lg ${
+          isOfferTheme
+            ? 'bg-gradient-to-r from-[#07362A] via-[#0B2D24] to-[#26081D] border-[#FDE047]/50'
+            : 'bg-gradient-to-r from-[#2D0959] via-[#1E063E] to-[#14032B] border-[#FDE68A]/50'
+        }`}
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-emerald-500 via-emerald-600 to-teal-700 border border-[#FDE68A]/65 flex items-center justify-center shrink-0 shadow-md">
+            <RoyalSvg kind="whatsapp" className="w-6 h-6 text-white" />
+          </div>
+          <div className="min-w-0 space-y-0.5">
+            <div className="flex items-center gap-2 flex-wrap">
+              <h2 className="font-display font-extrabold text-sm sm:text-base text-[#FDE68A] truncate">
+                Share &amp; Earn · 1-Click WhatsApp Poster
+              </h2>
+            </div>
+            <p className="text-[11px] sm:text-xs text-purple-100/90 truncate tabular-nums">
+              {currentUser.totalWithdrawn > 0
+                ? `Your Name · Rs. ${currentUser.totalWithdrawn.toLocaleString()} Proof · Link & Urdu/English Msg`
+                : `Your Name · Code ${currentUser.referralCode} · L1 ${db.settings.level1Percent}% Commission Card`}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setShowSharePosterModal(true)}
+            className="flex-1 sm:flex-none min-h-[44px] px-4 py-2 rounded-xl royal-btn-gold text-xs font-extrabold whitespace-nowrap cursor-pointer shadow-md"
+          >
+            Create Share Card →
+          </button>
+        </div>
+      </section>
+
       {/* 4. Compact Active Plans & Next Income Timer */}
       <section className="royal-glow-panel rounded-2xl border border-[#FDE68A]/35 p-4 space-y-3">
         <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-[#FDE68A]/15">
@@ -1089,18 +1134,25 @@ export const DashboardHome: React.FC<DashboardHomeProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setShowSharePosterModal(true)}
+            className="flex-1 sm:flex-none min-h-[44px] px-3.5 py-2 rounded-xl royal-btn-gold text-xs font-extrabold cursor-pointer whitespace-nowrap"
+          >
+            Share Poster
+          </button>
           <button
             type="button"
             onClick={handleCopyInvite}
-            className="flex-1 sm:flex-none px-3.5 py-2 rounded-xl royal-btn-gold text-xs font-bold cursor-pointer whitespace-nowrap"
+            className="flex-1 sm:flex-none min-h-[44px] px-3.5 py-2 rounded-xl royal-btn-glow text-xs font-bold cursor-pointer whitespace-nowrap"
           >
-            {copiedInvite ? 'Copied!' : 'Copy Invite Link'}
+            {copiedInvite ? 'Copied!' : 'Copy Link'}
           </button>
           <button
             type="button"
             onClick={() => onNavigate('team')}
-            className="flex-1 sm:flex-none px-3.5 py-2 rounded-xl royal-btn-glow text-xs font-semibold cursor-pointer whitespace-nowrap"
+            className="flex-1 sm:flex-none min-h-[44px] px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-[#FDE68A]/30 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
           >
             Open Team
           </button>
